@@ -31,13 +31,13 @@ Commands yaad rakhne aur punctuation lagane ki jhanjhat khatam. Group owner seed
 Har message par API waste karne ke bajay **Vexena** ek intelligent funnel use karti hai:
 * **Local Speed Filter:** Basic floods, repetitive spam, aur known links bina kisi AI cost ke turant block hote hain.
 * **Suspicion Scoring:** Sirf disguised links, hidden abuses, crypto/betting scams, aur promo messages hi aage bheje jaate hain.
-* **Batched AI Verification:** Suspicious messages ko ek saath group karke verify kiya jaata hai, jisse **ek hi free API key par 200+ active groups** smoothly chal sakte hain.
+* **Batched AI Verification:** Suspicious messages ko ek saath group karke verify kiya jaata hai, jisse **ek hi free API key par ~200+ active groups** smoothly chal sakte hain.
 
 ### 🎭 Viral Group Engagement & Instant Summaries
 Groups ko active aur entertaining rakhne ke liye built-in AI tools:
 * **Instant Chat Catchup:** Lambe conversations ki short, crisp Hinglish summary — taaki late aane wale members ko poori baat 2 second mein samajh aa jaye.
 * **Friendly Roasts & Vibe Checks:** Members ke chat style par based funny, clean, aur share-worthy replies.
-* **Smart Caching & Cooldowns:** Repeated requests par zero extra load aur spam-proof cooldown system.
+* **Smart Caching & Cooldowns:** Repeated requests par low extra load aur spam-proof cooldown system.
 
 ### 🧰 Complete Classic Group Management
 Admins ke liye woh sabhi essential controls jo ek group ko safe aur organized rakhte hain — auto-mute warning system, member restrictions, link locks, custom welcomes, pinned rules, aur instant cleanup tools.
@@ -59,4 +59,37 @@ Telegram Group ─────┤                          │
                     │  Vexena Music Worker     │  ◄── Pure headless audio/video
                     │    (Dedicated Streamer)  │      playback with zero clutter
                     └──────────────────────────┘
-                    
+```
+
+* **Zero Lag:** Heavy audio/video streaming main moderation engine ko kabhi slow nahi karti.
+* **Auto-Fallback AI:** Primary AI engine par rate limit aate hi automatic backup provider par switch — bina **Vexena** ruke, bina user ko pata chale.
+
+---
+
+## 📊 Performance Snapshot
+
+| Vexena Module | How It Works | Resource Impact |
+| :--- | :--- | :--- |
+| **Classic Moderation** | Local Python + SQLite | Zero AI Cost (Unlimited) |
+| **Owner Hinglish AI** | Function Calling (Owner-Only) | Ultra-Low Quota Usage |
+| **Smart Anti-Spam** | 3-Layer Filter + Batching | ~90% Quota Saved |
+| **Chat Summaries** | Smart 10-Min Cache | High Speed, Low Calls |
+| **VC Music Streaming** | Isolated Silent Worker | Zero Lag on Core Bot |
+
+---
+
+## 🌟 Why Communities Choose Vexena
+
+* **All-in-One Experience:** Management, AI Security, Fun, aur Music — sab ek hi clean interface mein.
+* **Built for Indian Groups:** Native Hinglish understanding jo normal chat aur local context ko aasani se samajhti hai.
+* **Privacy & Speed First:** Minimal clutter, fast response times, aur isolated voice-chat streaming.
+
+---
+
+<div align="center">
+
+**⚡ VEXENA — Built for fast, clean, and modern Telegram communities.**
+
+*Crafted with smart automation & scalable architecture.*
+
+</div>
