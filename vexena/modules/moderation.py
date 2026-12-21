@@ -24,6 +24,34 @@ async def del_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Yeh message delete nahi kar sakta.")
 
 
+async def pin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await is_admin(update) or not update.message.reply_to_message:
+        return
+    try:
+        await update.effective_chat.pin_message(
+            update.message.reply_to_message.message_id
+        )
+        await update.message.reply_text("Message pin kar diya gaya.")
+    except TelegramError as e:
+        await update.message.reply_text(f"Pin nahi ho paya: {e.message}")
+
+
+async def unpin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await is_admin(update):
+        return
+    try:
+        if update.message.reply_to_message:
+            await update.effective_chat.unpin_message(
+                update.message.reply_to_message.message_id
+            )
+            await update.message.reply_text("Message unpin kar diya gaya.")
+        else:
+            await update.effective_chat.unpin_message()
+            await update.message.reply_text("Latest pinned message unpin kar diya gaya.")
+    except TelegramError as e:
+        await update.message.reply_text(f"Unpin nahi ho paya: {e.message}")
+
+
 async def ban_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await is_admin(update) or not update.message.reply_to_message:
         return
@@ -113,6 +141,8 @@ async def warn_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 def register_handlers(app: Application):
     app.add_handler(CommandHandler("del", del_cmd))
+    app.add_handler(CommandHandler("pin", pin_cmd))
+    app.add_handler(CommandHandler("unpin", unpin_cmd))
     app.add_handler(CommandHandler("ban", ban_cmd))
     app.add_handler(CommandHandler("mute", mute_cmd))
     app.add_handler(CommandHandler("unmute", unmute_cmd))
