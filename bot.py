@@ -1,18 +1,29 @@
+import logging
 from telegram.ext import Application
-import config
-from vexena.modules import basic, moderation, music_ignore
+from config import BOT_TOKEN
+from vexena.modules import basic, moderation, fun
+
+logging.basicConfig(
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    level=logging.INFO,
+)
+logger = logging.getLogger(__name__)
 
 
 def main():
-    app = Application.builder().token(config.BOT_TOKEN).build()
+    if not BOT_TOKEN or BOT_TOKEN == "YOUR_TELEGRAM_BOT_TOKEN":
+        logger.error("BOT_TOKEN set nahi hai! config.py ya Environment Variable check karo.")
+        return
 
-    # Sabhi modules register karna
+    app = Application.builder().token(BOT_TOKEN).build()
+
+    # Saare modules register karo
     basic.register_handlers(app)
     moderation.register_handlers(app)
-    music_ignore.register_handlers(app)
+    fun.register_handlers(app)
 
-    print("✦ Vexena Phase 1 (Modular) is running...")
-    app.run_polling()
+    logger.info("✦ Vexena (Modular) is running...")
+    app.run_polling(drop_pending_updates=True)
 
 
 if __name__ == "__main__":
