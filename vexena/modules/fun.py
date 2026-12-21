@@ -40,6 +40,30 @@ async def vibe_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+async def ship_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user1 = update.effective_user.first_name
+    if update.message.reply_to_message:
+        user2 = update.message.reply_to_message.from_user.first_name
+    elif context.args:
+        user2 = " ".join(context.args)
+    else:
+        await update.message.reply_text("Kisi ke message par reply karke `/ship` likho!", parse_mode="Markdown")
+        return
+
+    score = random.randint(10, 100)
+    if score >= 80:
+        verdict = "Perfect match!"
+    elif score >= 50:
+        verdict = "Thoda aur time do, ban jayegi baat."
+    else:
+        verdict = "Sirf acche dost hi sahi hain."
+
+    await update.message.reply_text(
+        f"*{user1} x {user2}*\nCompatibility: *{score}%*\n_{verdict}_",
+        parse_mode="Markdown",
+    )
+
+
 async def coin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     result = random.choice(["Heads", "Tails"])
     await update.message.reply_text(f"Coin toss: *{result}*", parse_mode="Markdown")
@@ -48,5 +72,6 @@ async def coin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 def register_handlers(app: Application):
     app.add_handler(CommandHandler("roast", roast_cmd))
     app.add_handler(CommandHandler("vibe", vibe_cmd))
+    app.add_handler(CommandHandler("ship", ship_cmd))
     app.add_handler(CommandHandler("coin", coin_cmd))
-  
+    
