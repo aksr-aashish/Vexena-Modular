@@ -92,4 +92,7 @@ Telegram Group ─────┤                          │
 
 *Crafted with smart automation & scalable architecture.*
 
+![License](https://img.shields.io/badge/License-All%20Rights%20Reserved-red?style=for-the-badge)
+
+
 </div>
