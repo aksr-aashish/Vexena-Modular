@@ -1,3 +1,3 @@
 import os
 
-BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_TELEGRAM_BOT_TOKEN")
+BOT_TOKEN = os.getenv("BOT_TOKEN", "9070902138:AAFK4tsdRQSp0HMIvtuiN07O2Ei-U05f6lM")
