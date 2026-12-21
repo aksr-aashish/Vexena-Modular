@@ -1,5 +1,6 @@
 from datetime import timedelta
 from telegram import Update, ChatPermissions
+from telegram.error import TelegramError
 from telegram.ext import Application, CommandHandler, ContextTypes
 from vexena.utils.helpers import is_admin
 
@@ -7,66 +8,103 @@ from vexena.utils.helpers import is_admin
 warns: dict[tuple[int, int], int] = {}
 
 
+async def is_target_protected(update: Update, target_id: int) -> bool:
+    """Check karta hai ki target user Group Owner ya Admin hai ya nahi."""
+    member = await update.effective_chat.get_member(target_id)
+    return member.status in ("administrator", "creator")
+
+
 async def del_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await is_admin(update) or not update.message.reply_to_message:
         return
-    await update.message.reply_to_message.delete()
-    await update.message.delete()
+    try:
+        await update.message.reply_to_message.delete()
+        await update.message.delete()
+    except TelegramError:
+        await update.message.reply_text("Yeh message delete nahi kar sakta.")
 
 
 async def ban_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await is_admin(update) or not update.message.reply_to_message:
         return
     target = update.message.reply_to_message.from_user
-    await update.effective_chat.ban_member(target.id)
-    await update.message.reply_text(f"{target.first_name} ko ban kar diya gaya.")
+    if await is_target_protected(update, target.id):
+        await update.message.reply_text("Admin ya Group Owner ko ban nahi kar sakte.")
+        return
+
+    try:
+        await update.effective_chat.ban_member(target.id)
+        await update.message.reply_text(f"{target.first_name} ko ban kar diya gaya.")
+    except TelegramError as e:
+        await update.message.reply_text(f"Ban nahi ho paya: {e.message}")
 
 
 async def mute_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await is_admin(update) or not update.message.reply_to_message:
         return
-    mins = int(context.args[0]) if context.args and context.args[0].isdigit() else 30
     target = update.message.reply_to_message.from_user
-    await update.effective_chat.restrict_member(
-        target.id,
-        ChatPermissions(can_send_messages=False),
-        until_date=timedelta(minutes=mins),
-    )
-    await update.message.reply_text(
-        f"{target.first_name} ko {mins} min ke liye mute kar diya."
-    )
+    if await is_target_protected(update, target.id):
+        await update.message.reply_text("Admin ya Group Owner ko mute nahi kar sakte.")
+        return
+
+    mins = int(context.args[0]) if context.args and context.args[0].isdigit() else 30
+    try:
+        await update.effective_chat.restrict_member(
+            target.id,
+            ChatPermissions(can_send_messages=False),
+            until_date=timedelta(minutes=mins),
+        )
+        await update.message.reply_text(
+            f"{target.first_name} ko {mins} min ke liye mute kar diya."
+        )
+    except TelegramError as e:
+        await update.message.reply_text(f"Mute nahi ho paya: {e.message}")
 
 
 async def unmute_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await is_admin(update) or not update.message.reply_to_message:
         return
     target = update.message.reply_to_message.from_user
-    await update.effective_chat.restrict_member(
-        target.id,
-        ChatPermissions(can_send_messages=True),
-    )
-    await update.message.reply_text(f"{target.first_name} ko unmute kar diya gaya.")
+    if await is_target_protected(update, target.id):
+        await update.message.reply_text("Admin ya Group Owner pehle se unmuted hote hain.")
+        return
+
+    try:
+        await update.effective_chat.restrict_member(
+            target.id,
+            ChatPermissions(can_send_messages=True),
+        )
+        await update.message.reply_text(f"{target.first_name} ko unmute kar diya gaya.")
+    except TelegramError as e:
+        await update.message.reply_text(f"Unmute nahi ho paya: {e.message}")
 
 
 async def warn_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await is_admin(update) or not update.message.reply_to_message:
         return
-    chat_id = update.effective_chat.id
     target = update.message.reply_to_message.from_user
+    if await is_target_protected(update, target.id):
+        await update.message.reply_text("Admin ya Group Owner ko warn nahi kar sakte.")
+        return
+
+    chat_id = update.effective_chat.id
     key = (chat_id, target.id)
     count = warns.get(key, 0) + 1
     warns[key] = count
 
     if count >= 3:
-        await update.effective_chat.restrict_member(
-            target.id,
-            ChatPermissions(can_send_messages=False),
-            until_date=timedelta(hours=1),
-        )
-        warns[key] = 0
-        await update.message.reply_text(
-            f"{target.first_name} ko 3/3 warnings mil gayin — 1 ghante ke liye mute!"
-        )
+        try:
+            await update.effective_chat.restrict_member(
+                target.id,
+                ChatPermissions(can_send_messages=False),
+                until_date=timedelta(hours=1),
+            )
+            warns[key] = 0
+            await update.message.reply_text(
+                f"{target.first_name} ko 3/3 warnings mil gayin — 1 ghante ke liye mute!"
+            )
+        except TelegramError as e:
+            await update.message.reply_text(f"Auto-mute nahi ho paya: {e.message}")
     else:
         await update.message.reply_text(
             f"{target.first_name} ko warning mili ({count}/3)."
