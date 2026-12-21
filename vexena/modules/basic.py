@@ -35,6 +35,26 @@ async def id_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(text, parse_mode="Markdown")
 
 
+async def info_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    target = (
+        update.message.reply_to_message.from_user
+        if update.message.reply_to_message
+        else update.effective_user
+    )
+    username = f"@{target.username}" if target.username else "None"
+    member = await update.effective_chat.get_member(target.id)
+
+    text = (
+        f"*User Info*\n"
+        f"• *Name:* {target.first_name}\n"
+        f"• *Username:* {username}\n"
+        f"• *User ID:* `{target.id}`\n"
+        f"• *Status:* `{member.status}`\n"
+        f"• *Is Bot:* `{'Yes' if target.is_bot else 'No'}`"
+    )
+    await update.message.reply_text(text, parse_mode="Markdown")
+
+
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "✦ *Vexena Help Menu*\nNeeche se category select karo:",
@@ -54,7 +74,9 @@ async def help_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "• `/mute [mins]` — reply karke mute (default 30m)\n"
             "• `/unmute` — reply karke unmute\n"
             "• `/warn` — 3/3 warnings par 1h auto-mute\n"
-            "• `/del` — reply wala message delete"
+            "• `/del` — reply wala message delete\n"
+            "• `/pin` — reply wala message pin\n"
+            "• `/unpin` — message unpin"
         )
         await query.edit_message_text(
             text, parse_mode="Markdown", reply_markup=get_help_keyboard()
@@ -63,8 +85,10 @@ async def help_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         text = (
             "*Fun & Utility*\n"
             "• `/id` — Chat ID aur User ID\n"
+            "• `/info` — User ki poori profile info\n"
             "• `/vibe` — Reply karke kisi ka aaj ka vibe check\n"
             "• `/roast` — Friendly Hinglish roast\n"
+            "• `/ship` — Fun compatibility check\n"
             "• `/coin` — Toss (Heads/Tails)"
         )
         await query.edit_message_text(
@@ -77,6 +101,7 @@ async def help_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 def register_handlers(app: Application):
     app.add_handler(CommandHandler("start", start_cmd))
     app.add_handler(CommandHandler("id", id_cmd))
+    app.add_handler(CommandHandler("info", info_cmd))
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CallbackQueryHandler(help_callback, pattern="^help_"))
     
