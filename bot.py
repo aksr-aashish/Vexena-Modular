@@ -8,6 +8,7 @@ from telegram.ext import Application, ContextTypes
 from config import BOT_TOKEN
 from vexena.db import init_databases, close_databases
 from vexena.modules.antispam import load_db_cache
+from vexena.modules.afk import load_afk_cache
 import vexena.modules
 
 logging.basicConfig(
@@ -18,9 +19,10 @@ logger = logging.getLogger(__name__)
 
 
 async def post_init(app: Application):
-    """Bot start hote hi databases connect karta hai aur RAM cache load karta hai."""
+    """Bot start hote hi databases connect karta hai aur saara RAM cache load karta hai."""
     await init_databases()
     await load_db_cache()
+    await load_afk_cache()
     logger.info("✦ Vexena online hai (Databases + Cache synced)!")
 
 
