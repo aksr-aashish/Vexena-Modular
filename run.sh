@@ -1,27 +1,18 @@
 #!/bin/bash
 
-start_bot() {
-    python bot.py &
-    BOT_PID=$!
-    echo "✦ Bot started with PID: $BOT_PID"
-}
-
-git pull
-start_bot
+cd ~/Vexena-Modular || exit
 
 while true; do
-    sleep 60
-    git fetch origin main > /dev/null 2>&1
+    echo "✦ Checking internet connection..."
+    until ping -c 1 -W 3 api.telegram.org >/dev/null 2>&1; do
+        echo "Network down hai... 5 second mein dubara check kar raha hoon."
+        sleep 5
+    done
 
-    LOCAL=$(git rev-parse HEAD)
-    REMOTE=$(git rev-parse origin/main)
+    echo "✦ Network UP! Starting Vexena..."
+    git pull --quiet
+    python bot.py
 
-    if [ "$LOCAL" != "$REMOTE" ]; then
-        echo "⚡ Naya code mila! Redeploy ho raha hai..."
-        kill $BOT_PID
-        wait $BOT_PID 2>/dev/null
-        git pull origin main
-        pip install -r requirements.txt --quiet
-        start_bot
-    fi
+    echo "Bot band hua ya crash hua. 5 second mein auto-restart..."
+    sleep 5
 done
