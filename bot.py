@@ -1,9 +1,11 @@
 import logging
 from telegram import Update
-from telegram.error import NetworkError, TimedOut
+from telegram.error import NetworkError, TimedOut, TelegramError
 from telegram.ext import Application, ContextTypes
 from config import BOT_TOKEN
 from vexena.modules import basic, moderation, fun
+
+LOG_GROUP_ID = -1005988117446
 
 # Clean log format
 logging.basicConfig(
@@ -17,6 +19,20 @@ logging.getLogger("httpcore").setLevel(logging.WARNING)
 logging.getLogger("telegram.ext").setLevel(logging.WARNING)
 
 logger = logging.getLogger("Vexena")
+
+
+async def on_startup(app: Application):
+    """Bot start/restart hote hi log group mein system stats bhejta hai."""
+    msg = f"⚡ *Vexena Restarted & Live!*\n\n{basic.get_system_stats()}"
+    try:
+        await app.bot.send_message(
+            chat_id=LOG_GROUP_ID,
+            text=msg,
+            parse_mode="Markdown",
+        )
+        logger.info("✦ Startup stats sent to log group.")
+    except TelegramError as e:
+        logger.error(f"Log group mein message nahi gaya: {e.message}")
 
 
 async def global_error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
@@ -44,6 +60,7 @@ def main():
         .connect_timeout(20)
         .read_timeout(20)
         .write_timeout(20)
+        .post_init(on_startup)
         .build()
     )
 
