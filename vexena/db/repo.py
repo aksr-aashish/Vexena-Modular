@@ -5,12 +5,69 @@ from vexena.db import mongo as mongo_mod
 
 # ---------------- GROUPS (POSTGRES) ----------------
 
+async def ensure_welcome_columns():
+    if not pg_mod.pg_pool:
+        return
+    async with pg_mod.pg_pool.acquire() as conn:
+        await conn.execute(
+            """
+            ALTER TABLE groups
+            ADD COLUMN IF NOT EXISTS welcome_enabled BOOLEAN DEFAULT TRUE,
+            ADD COLUMN IF NOT EXISTS welcome_text TEXT,
+            ADD COLUMN IF NOT EXISTS goodbye_enabled BOOLEAN DEFAULT FALSE,
+            ADD COLUMN IF NOT EXISTS goodbye_text TEXT
+            """
+        )
+
+
 async def fetch_all_groups():
     if not pg_mod.pg_pool:
         return []
     async with pg_mod.pg_pool.acquire() as conn:
         return await conn.fetch(
             "SELECT chat_id, antispam_enabled, whitelist, raid_lock_until, raid_cooldown_until FROM groups"
+        )
+
+
+async def fetch_all_welcomes():
+    if not pg_mod.pg_pool:
+        return []
+    await ensure_welcome_columns()
+    async with pg_mod.pg_pool.acquire() as conn:
+        return await conn.fetch(
+            """
+            SELECT chat_id, welcome_enabled, welcome_text, goodbye_enabled, goodbye_text
+            FROM groups
+            """
+        )
+
+
+async def save_welcome_settings(
+    chat_id: int,
+    welcome_enabled: bool,
+    welcome_text: str | None,
+    goodbye_enabled: bool,
+    goodbye_text: str | None,
+):
+    if not pg_mod.pg_pool:
+        return
+    await ensure_welcome_columns()
+    async with pg_mod.pg_pool.acquire() as conn:
+        await conn.execute(
+            """
+            INSERT INTO groups (chat_id, welcome_enabled, welcome_text, goodbye_enabled, goodbye_text)
+            VALUES ($1, $2, $3, $4, $5)
+            ON CONFLICT (chat_id) DO UPDATE
+            SET welcome_enabled = EXCLUDED.welcome_enabled,
+                welcome_text = EXCLUDED.welcome_text,
+                goodbye_enabled = EXCLUDED.goodbye_enabled,
+                goodbye_text = EXCLUDED.goodbye_text
+            """,
+            chat_id,
+            welcome_enabled,
+            welcome_text,
+            goodbye_enabled,
+            goodbye_text,
         )
 
 
