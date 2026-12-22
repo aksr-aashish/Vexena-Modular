@@ -60,6 +60,7 @@ def main():
         .connect_timeout(20)
         .read_timeout(20)
         .write_timeout(20)
+        .concurrent_updates(True)
         .post_init(on_startup)
         .build()
     )
