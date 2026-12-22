@@ -148,7 +148,6 @@ def has_hidden_link(msg) -> bool:
     return False
 
 
-
 def is_caps_spam(text: str) -> bool:
     letters = [c for c in text if c.isalpha()]
     if len(letters) < 15:
