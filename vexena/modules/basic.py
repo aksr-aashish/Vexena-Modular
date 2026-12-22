@@ -1,12 +1,23 @@
+import asyncio
 import os
 import platform
 import shutil
 import time
 from datetime import timedelta
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
+from telegram.ext import (
+    Application,
+    CommandHandler,
+    CallbackQueryHandler,
+    MessageHandler,
+    ContextTypes,
+    filters,
+)
 
 BOT_START_TIME = time.time()
+
+# In-memory AFK tracker: {user_id: {"name": str, "reason": str, "since": float}}
+AFK_USERS: dict[int, dict] = {}
 
 
 def get_ram_info() -> str:
@@ -36,14 +47,12 @@ def get_system_stats() -> str:
     uptime_secs = int(time.time() - BOT_START_TIME)
     uptime_str = str(timedelta(seconds=uptime_secs))
 
-    # CPU load average (Android/Linux par safe hai)
     try:
         load1, _, _ = os.getloadavg()
         cpu_str = f"Load {load1:.2f} ({os.cpu_count() or 1} cores)"
     except Exception:
         cpu_str = f"{os.cpu_count() or 1} cores"
 
-    # Disk usage
     try:
         total, used, _ = shutil.disk_usage("/")
         disk_used = used / (1024 ** 3)
@@ -66,6 +75,17 @@ def get_system_stats() -> str:
     )
 
 
+def _format_duration(seconds: float) -> str:
+    secs = int(seconds)
+    if secs < 60:
+        return f"{secs}s"
+    mins, secs = divmod(secs, 60)
+    if mins < 60:
+        return f"{mins}m {secs}s"
+    hrs, mins = divmod(mins, 60)
+    return f"{hrs}h {mins}m"
+
+
 def get_help_keyboard():
     return InlineKeyboardMarkup([
         [
@@ -85,6 +105,114 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "Saare commands dekhne ke liye /help dabao.",
         parse_mode="Markdown",
     )
+
+
+async def remind_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Format: /remind 10 paani peena hai"""
+    if len(context.args) < 2 or not context.args[0].isdigit():
+        await update.message.reply_text(
+            "Format: `/remind <minutes> <message>`\nExample: `/remind 10 paani peena hai`",
+            parse_mode="Markdown",
+        )
+        return
+
+    mins = int(context.args[0])
+    if mins <= 0 or mins > 1440:
+        await update.message.reply_text("Time 1 se 1440 minutes (24h) ke beech rakho.")
+        return
+
+    note = " ".join(context.args[1:])
+    msg = update.message
+    user_name = update.effective_user.first_name
+
+    await msg.reply_text(
+        f"Reminder set! `{mins} min` baad yaad dila dunga.",
+        parse_mode="Markdown",
+    )
+
+    async def send_reminder():
+        await asyncio.sleep(mins * 60)
+        await msg.reply_text(
+            f"⏰ *Reminder ({user_name}):* {note}",
+            parse_mode="Markdown",
+        )
+
+    asyncio.create_task(send_reminder())
+
+
+async def afk_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    reason = " ".join(context.args) if context.args else "Busy hoon"
+    AFK_USERS[user.id] = {
+        "name": user.first_name,
+        "reason": reason,
+        "since": time.time(),
+    }
+    await update.message.reply_text(
+        f"*{user.first_name}* ab AFK hai!\n• *Reason:* {reason}",
+        parse_mode="Markdown",
+    )
+
+
+async def afk_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Agar AFK user message kare to AFK hata deta hai; reply pe batata hai."""
+    msg = update.effective_message
+    user = update.effective_user
+    if not msg or not user:
+        return
+
+    if user.id in AFK_USERS:
+        data = AFK_USERS.pop(user.id)
+        away = _format_duration(time.time() - data["since"])
+        await msg.reply_text(
+            f"Welcome back *{user.first_name}*! Aap `{away}` baad wapas aaye.",
+            parse_mode="Markdown",
+        )
+
+    if msg.reply_to_message and msg.reply_to_message.from_user:
+        replied_id = msg.reply_to_message.from_user.id
+        if replied_id in AFK_USERS:
+            data = AFK_USERS[replied_id]
+            away = _format_duration(time.time() - data["since"])
+            await msg.reply_text(
+                f"*{data['name']}* abhi AFK hai (`{away}` se).\n• *Reason:* {data['reason']}",
+                parse_mode="Markdown",
+            )
+
+
+async def poll_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Format: /poll Sawal | Option1 | Option2 | Option3"""
+    raw = " ".join(context.args)
+    parts = [p.strip() for p in raw.split("|") if p.strip()]
+    if len(parts) < 3:
+        await update.message.reply_text(
+            "Format: `/poll Aaj kya khayein | Biryani | Pizza | Momo`",
+            parse_mode="Markdown",
+        )
+        return
+
+    question = parts[0]
+    options = parts[1:10]
+    await update.effective_chat.send_poll(
+        question=question,
+        options=options,
+        is_anonymous=False,
+    )
+
+
+async def admins_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat = update.effective_chat
+    if chat.type == "private":
+        await update.message.reply_text("Yeh command sirf groups mein kaam karta hai.")
+        return
+
+    admins = await chat.get_administrators()
+    lines = ["*Group Admins:*"]
+    for member in admins:
+        role = "👑" if member.status == "creator" else "•"
+        lines.append(f"{role} {member.user.first_name}")
+
+    await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
 
 
 async def id_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -143,6 +271,7 @@ async def help_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "• `/unmute` — reply karke unmute\n"
             "• `/warn` — 3/3 warnings par 1h auto-mute\n"
             "• `/del` — reply wala message delete\n"
+            "• `/purge` — reply se neeche tak bulk delete\n"
             "• `/pin` — reply wala message pin\n"
             "• `/unpin` — message unpin"
         )
@@ -152,13 +281,17 @@ async def help_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif query.data == "help_fun":
         text = (
             "*Fun & Utility*\n"
+            "• `/remind <mins> <msg>` — Quick reminder\n"
+            "• `/afk [reason]` — AFK mode ON/auto-OFF\n"
+            "• `/poll Q | Opt1 | Opt2` — Quick poll\n"
+            "• `/rps` — Rock Paper Scissors (buttons)\n"
+            "• `/truth` `/dare` — Party game\n"
+            "• `/admins` — Group admins list\n"
             "• `/id` — Chat ID aur User ID\n"
             "• `/info` — User ki poori profile info\n"
             "• `/stats` — Bot aur system stats\n"
-            "• `/vibe` — Reply karke kisi ka aaj ka vibe check\n"
-            "• `/roast` — Friendly Hinglish roast\n"
-            "• `/ship` — Fun compatibility check\n"
-            "• `/coin` — Toss (Heads/Tails)"
+            "• `/vibe` `/roast` `/ship` `/decide`\n"
+            "• `/dice` `/dart` `/football` `/slot` `/coin`"
         )
         await query.edit_message_text(
             text, parse_mode="Markdown", reply_markup=get_help_keyboard()
@@ -169,8 +302,14 @@ async def help_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 def register_handlers(app: Application):
     app.add_handler(CommandHandler("start", start_cmd))
+    app.add_handler(CommandHandler("remind", remind_cmd))
+    app.add_handler(CommandHandler("afk", afk_cmd))
+    app.add_handler(CommandHandler("poll", poll_cmd))
+    app.add_handler(CommandHandler("admins", admins_cmd))
     app.add_handler(CommandHandler("id", id_cmd))
     app.add_handler(CommandHandler("info", info_cmd))
     app.add_handler(CommandHandler("stats", stats_cmd))
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CallbackQueryHandler(help_callback, pattern="^help_"))
+    app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, afk_watcher), group=1)
+    
