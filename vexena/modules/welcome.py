@@ -1,12 +1,12 @@
-import asyncio
+from html import escape
 from telegram import Update
 from telegram.error import TelegramError
 from telegram.ext import Application, CommandHandler, MessageHandler, ContextTypes, filters
 from vexena.utils.helpers import is_admin
 from vexena.db import repo
 
-DEFAULT_WELCOME = "👋 Welcome {mention} to *{chat}*! Rules follow karein aur enjoy karein."
-DEFAULT_GOODBYE = "👋 *{name}* ne group chhod diya. Alvida!"
+DEFAULT_WELCOME = "👋 Welcome {mention} to <b>{chat}</b>! Rules follow karein aur enjoy karein."
+DEFAULT_GOODBYE = "👋 <b>{name}</b> ne group chhod diya. Alvida!"
 
 # In-memory Write-Through Cache:
 # {chat_id: {"welcome_enabled": bool, "welcome_text": str, "goodbye_enabled": bool, "goodbye_text": str}}
@@ -25,27 +25,28 @@ def _get_settings(chat_id: int) -> dict:
 
 
 def _format_text(template: str, user, chat) -> str:
-    mention = f"[{user.first_name}](tg://user?id={user.id})"
+    safe_name = escape(user.first_name or "User")
+    safe_chat = escape(chat.title or "Group")
+    mention = f'<a href="tg://user?id={user.id}">{safe_name}</a>'
     return (
-        template.replace("{name}", user.first_name)
+        template.replace("{name}", safe_name)
         .replace("{mention}", mention)
-        .replace("{chat}", chat.title or "Group")
+        .replace("{chat}", safe_chat)
     )
 
 
 async def _check_admin(update: Update) -> bool:
-    """Admin check karta hai aur fail hone par silent rehne ke bajay reply deta hai."""
+    """Admin check karta hai aur fail hone par clear reply deta hai."""
     if update.effective_chat.type == "private":
-        await update.message.reply_text("Yeh command sirf *Groups* mein kaam karta hai.", parse_mode="Markdown")
+        await update.message.reply_text("Yeh command sirf <b>Groups</b> mein kaam karta hai.", parse_mode="HTML")
         return False
 
-    # Anonymous admin (sender_chat == current chat) ko bhi allow karo
     if update.effective_message and update.effective_message.sender_chat:
         if update.effective_message.sender_chat.id == update.effective_chat.id:
             return True
 
     if not await is_admin(update):
-        await update.message.reply_text("⚠️ Sirf *Group Admins* yeh command use kar sakte hain.", parse_mode="Markdown")
+        await update.message.reply_text("⚠️ Sirf <b>Group Admins</b> yeh command use kar sakte hain.", parse_mode="HTML")
         return False
     return True
 
@@ -66,16 +67,32 @@ async def load_welcome_cache():
         print(f"⚠️ Welcome Cache load skipped: {e}")
 
 
-def _save_async(chat_id: int, cfg: dict):
-    asyncio.create_task(
-        repo.save_welcome_settings(
+async def _save_to_db(chat_id: int, cfg: dict) -> str:
+    try:
+        await repo.save_welcome_settings(
             chat_id,
             cfg["welcome_enabled"],
             cfg["welcome_text"],
             cfg["goodbye_enabled"],
             cfg["goodbye_text"],
         )
-    )
+        return "DB synced ✅"
+    except Exception as e:
+        return f"RAM mein saved (DB error: {e})"
+
+
+def _extract_command_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> str:
+    """Command ke baad wala text (multiline included) ya replied message ka text nikalta hai."""
+    msg = update.effective_message
+    if msg and msg.reply_to_message and (msg.reply_to_message.text or msg.reply_to_message.caption):
+        return (msg.reply_to_message.text or msg.reply_to_message.caption).strip()
+
+    if msg and msg.text:
+        parts = msg.text.split(None, 1)
+        if len(parts) > 1:
+            return parts[1].strip()
+
+    return " ".join(context.args).strip()
 
 
 async def welcome_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -88,30 +105,30 @@ async def welcome_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         w_status = "ON" if cfg["welcome_enabled"] else "OFF"
         g_status = "ON" if cfg["goodbye_enabled"] else "OFF"
         await update.message.reply_text(
-            f"👋 *Welcome/Goodbye Settings*\n"
-            f"• *Welcome:* `{w_status}`\n"
-            f"• *Goodbye:* `{g_status}`\n\n"
-            f"*Commands:*\n"
-            f"• `/welcome on` | `off`\n"
-            f"• `/goodbye on` | `off`\n"
-            f"• `/setwelcome <text>`\n"
-            f"• `/setgoodbye <text>`\n"
-            f"*Placeholders:* `{{name}}`, `{{mention}}`, `{{chat}}`",
-            parse_mode="Markdown",
+            f"👋 <b>Welcome/Goodbye Settings</b>\n"
+            f"• <b>Welcome:</b> <code>{w_status}</code>\n"
+            f"• <b>Goodbye:</b> <code>{g_status}</code>\n\n"
+            f"<b>Commands:</b>\n"
+            f"• <code>/welcome on</code> | <code>off</code>\n"
+            f"• <code>/goodbye on</code> | <code>off</code>\n"
+            f"• <code>/setwelcome &lt;text&gt;</code> (ya reply karke)\n"
+            f"• <code>/setgoodbye &lt;text&gt;</code> (ya reply karke)\n"
+            f"<b>Placeholders:</b> <code>{{name}}</code>, <code>{{mention}}</code>, <code>{{chat}}</code>",
+            parse_mode="HTML",
         )
         return
 
     arg = context.args[0].lower()
     if arg == "on":
         cfg["welcome_enabled"] = True
-        _save_async(chat_id, cfg)
-        await update.message.reply_text("✅ Welcome messages *ON* (DB mein saved).", parse_mode="Markdown")
+        status = await _save_to_db(chat_id, cfg)
+        await update.message.reply_text(f"✅ Welcome messages <b>ON</b> ({escape(status)})", parse_mode="HTML")
     elif arg == "off":
         cfg["welcome_enabled"] = False
-        _save_async(chat_id, cfg)
-        await update.message.reply_text("Welcome messages *OFF* (DB mein saved).", parse_mode="Markdown")
+        status = await _save_to_db(chat_id, cfg)
+        await update.message.reply_text(f"Welcome messages <b>OFF</b> ({escape(status)})", parse_mode="HTML")
     else:
-        await update.message.reply_text("Use: `/welcome on` ya `/welcome off`", parse_mode="Markdown")
+        await update.message.reply_text("Use: <code>/welcome on</code> ya <code>/welcome off</code>", parse_mode="HTML")
 
 
 async def goodbye_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -121,70 +138,84 @@ async def goodbye_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     cfg = _get_settings(chat_id)
 
     if not context.args:
-        status = "ON" if cfg["goodbye_enabled"] else "OFF"
+        st = "ON" if cfg["goodbye_enabled"] else "OFF"
         await update.message.reply_text(
-            f"Goodbye messages: `{status}`\nUse: `/goodbye on` ya `/goodbye off`",
-            parse_mode="Markdown",
+            f"Goodbye messages: <code>{st}</code>\nUse: <code>/goodbye on</code> ya <code>/goodbye off</code>",
+            parse_mode="HTML",
         )
         return
 
     arg = context.args[0].lower()
     if arg == "on":
         cfg["goodbye_enabled"] = True
-        _save_async(chat_id, cfg)
-        await update.message.reply_text("✅ Goodbye messages *ON* (DB mein saved).", parse_mode="Markdown")
+        status = await _save_to_db(chat_id, cfg)
+        await update.message.reply_text(f"✅ Goodbye messages <b>ON</b> ({escape(status)})", parse_mode="HTML")
     elif arg == "off":
         cfg["goodbye_enabled"] = False
-        _save_async(chat_id, cfg)
-        await update.message.reply_text("Goodbye messages *OFF* (DB mein saved).", parse_mode="Markdown")
+        status = await _save_to_db(chat_id, cfg)
+        await update.message.reply_text(f"Goodbye messages <b>OFF</b> ({escape(status)})", parse_mode="HTML")
     else:
-        await update.message.reply_text("Use: `/goodbye on` ya `/goodbye off`", parse_mode="Markdown")
+        await update.message.reply_text("Use: <code>/goodbye on</code> ya <code>/goodbye off</code>", parse_mode="HTML")
 
 
 async def setwelcome_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await _check_admin(update):
         return
     chat_id = update.effective_chat.id
-    text = " ".join(context.args).strip()
+    text = _extract_command_text(update, context)
     if not text:
         await update.message.reply_text(
-            "Format: `/setwelcome Hello {mention}, welcome to {chat}!`",
-            parse_mode="Markdown",
+            "Format: <code>/setwelcome Hello {mention}, welcome to {chat}!</code>\n"
+            "(Ya kisi message par reply karke <code>/setwelcome</code> likho)",
+            parse_mode="HTML",
         )
         return
 
     cfg = _get_settings(chat_id)
     cfg["welcome_text"] = text
     cfg["welcome_enabled"] = True
-    _save_async(chat_id, cfg)
+    status = await _save_to_db(chat_id, cfg)
     preview = _format_text(text, update.effective_user, update.effective_chat)
-    await update.message.reply_text(
-        f"✅ Custom *Welcome message* save ho gaya (DB synced)!\n\n*Preview:*\n{preview}",
-        parse_mode="Markdown",
-    )
+    try:
+        await update.message.reply_text(
+            f"✅ Custom <b>Welcome message</b> save ho gaya ({escape(status)})!\n\n"
+            f"<b>Preview:</b>\n{preview}",
+            parse_mode="HTML",
+        )
+    except TelegramError:
+        await update.message.reply_text(
+            f"✅ Custom Welcome message save ho gaya ({status})!\n\nPreview:\n{text}"
+        )
 
 
 async def setgoodbye_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await _check_admin(update):
         return
     chat_id = update.effective_chat.id
-    text = " ".join(context.args).strip()
+    text = _extract_command_text(update, context)
     if not text:
         await update.message.reply_text(
-            "Format: `/setgoodbye Bye {name}, milte hain!`",
-            parse_mode="Markdown",
+            "Format: <code>/setgoodbye Bye {name}, milte hain!</code>\n"
+            "(Ya kisi message par reply karke <code>/setgoodbye</code> likho)",
+            parse_mode="HTML",
         )
         return
 
     cfg = _get_settings(chat_id)
     cfg["goodbye_text"] = text
     cfg["goodbye_enabled"] = True
-    _save_async(chat_id, cfg)
+    status = await _save_to_db(chat_id, cfg)
     preview = _format_text(text, update.effective_user, update.effective_chat)
-    await update.message.reply_text(
-        f"✅ Custom *Goodbye message* save ho gaya (DB synced)!\n\n*Preview:*\n{preview}",
-        parse_mode="Markdown",
-    )
+    try:
+        await update.message.reply_text(
+            f"✅ Custom <b>Goodbye message</b> save ho gaya ({escape(status)})!\n\n"
+            f"<b>Preview:</b>\n{preview}",
+            parse_mode="HTML",
+        )
+    except TelegramError:
+        await update.message.reply_text(
+            f"✅ Custom Goodbye message save ho gaya ({status})!\n\nPreview:\n{text}"
+        )
 
 
 async def greet_new_members(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -202,9 +233,12 @@ async def greet_new_members(update: Update, context: ContextTypes.DEFAULT_TYPE):
             continue
         text = _format_text(cfg["welcome_text"], member, chat)
         try:
-            await chat.send_message(text, parse_mode="Markdown")
+            await chat.send_message(text, parse_mode="HTML")
         except TelegramError:
-            pass
+            try:
+                await chat.send_message(cfg["welcome_text"])
+            except TelegramError:
+                pass
 
 
 async def say_goodbye(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -223,9 +257,12 @@ async def say_goodbye(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     text = _format_text(cfg["goodbye_text"], member, chat)
     try:
-        await chat.send_message(text, parse_mode="Markdown")
+        await chat.send_message(text, parse_mode="HTML")
     except TelegramError:
-        pass
+        try:
+            await chat.send_message(cfg["goodbye_text"])
+        except TelegramError:
+            pass
 
 
 def register_handlers(app: Application):
