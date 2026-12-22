@@ -24,6 +24,35 @@ async def del_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Yeh message delete nahi kar sakta.")
 
 
+async def purge_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Reply kiye gaye message se current message tak bulk delete karta hai."""
+    if not await is_admin(update) or not update.message.reply_to_message:
+        return
+
+    chat_id = update.effective_chat.id
+    start_id = update.message.reply_to_message.message_id
+    end_id = update.message.message_id
+
+    msg_ids = list(range(start_id, end_id + 1))
+    deleted = 0
+    for i in range(0, len(msg_ids), 100):
+        chunk = msg_ids[i:i + 100]
+        try:
+            await context.bot.delete_messages(chat_id=chat_id, message_ids=chunk)
+            deleted += len(chunk)
+        except TelegramError:
+            pass
+
+    note = await context.bot.send_message(
+        chat_id=chat_id,
+        text=f"Purge complete ({deleted} messages cleaned).",
+    )
+    try:
+        await note.delete()
+    except TelegramError:
+        pass
+
+
 async def pin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await is_admin(update) or not update.message.reply_to_message:
         return
@@ -141,6 +170,7 @@ async def warn_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 def register_handlers(app: Application):
     app.add_handler(CommandHandler("del", del_cmd))
+    app.add_handler(CommandHandler("purge", purge_cmd))
     app.add_handler(CommandHandler("pin", pin_cmd))
     app.add_handler(CommandHandler("unpin", unpin_cmd))
     app.add_handler(CommandHandler("ban", ban_cmd))
