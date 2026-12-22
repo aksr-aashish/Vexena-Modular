@@ -1,5 +1,36 @@
+import platform
+import time
+from datetime import timedelta
+import psutil
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
+
+BOT_START_TIME = time.time()
+
+
+def get_system_stats() -> str:
+    """System stats (Uptime, CPU, RAM, Disk, Python) return karta hai."""
+    uptime_secs = int(time.time() - BOT_START_TIME)
+    uptime_str = str(timedelta(seconds=uptime_secs))
+
+    cpu = psutil.cpu_percent(interval=0.5)
+    mem = psutil.virtual_memory()
+    disk = psutil.disk_usage("/")
+
+    ram_used = mem.used / (1024 ** 3)
+    ram_total = mem.total / (1024 ** 3)
+    disk_used = disk.used / (1024 ** 3)
+    disk_total = disk.total / (1024 ** 3)
+
+    return (
+        f"✦ *Vexena System Stats*\n"
+        f"• *Uptime:* `{uptime_str}`\n"
+        f"• *CPU:* `{cpu}%`\n"
+        f"• *RAM:* `{ram_used:.2f} GB / {ram_total:.2f} GB ({mem.percent}%)`\n"
+        f"• *Disk:* `{disk_used:.2f} GB / {disk_total:.2f} GB ({disk.percent}%)`\n"
+        f"• *Python:* `{platform.python_version()}`\n"
+        f"• *OS:* `{platform.system()} {platform.machine()}`"
+    )
 
 
 def get_help_keyboard():
@@ -55,6 +86,10 @@ async def info_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(text, parse_mode="Markdown")
 
 
+async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(get_system_stats(), parse_mode="Markdown")
+
+
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "✦ *Vexena Help Menu*\nNeeche se category select karo:",
@@ -86,6 +121,7 @@ async def help_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "*Fun & Utility*\n"
             "• `/id` — Chat ID aur User ID\n"
             "• `/info` — User ki poori profile info\n"
+            "• `/stats` — Bot aur system stats\n"
             "• `/vibe` — Reply karke kisi ka aaj ka vibe check\n"
             "• `/roast` — Friendly Hinglish roast\n"
             "• `/ship` — Fun compatibility check\n"
@@ -102,6 +138,6 @@ def register_handlers(app: Application):
     app.add_handler(CommandHandler("start", start_cmd))
     app.add_handler(CommandHandler("id", id_cmd))
     app.add_handler(CommandHandler("info", info_cmd))
+    app.add_handler(CommandHandler("stats", stats_cmd))
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CallbackQueryHandler(help_callback, pattern="^help_"))
-    
