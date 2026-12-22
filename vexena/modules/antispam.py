@@ -141,11 +141,12 @@ def is_similar_to_learned_spam(clean_text: str) -> bool:
 
 
 def has_hidden_link(msg) -> bool:
-    entities = (msg.entities or []) + (msg.caption_entities or [])
+    entities = (msg.entities or ()) + (msg.caption_entities or ())
     for ent in entities:
         if ent.type in ("url", "text_link"):
             return True
     return False
+
 
 
 def is_caps_spam(text: str) -> bool:
