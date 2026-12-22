@@ -5,19 +5,9 @@ import shutil
 import time
 from datetime import timedelta
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.ext import (
-    Application,
-    CommandHandler,
-    CallbackQueryHandler,
-    MessageHandler,
-    ContextTypes,
-    filters,
-)
+from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
 
 BOT_START_TIME = time.time()
-
-# In-memory AFK tracker: {user_id: {"name": str, "reason": str, "since": float}}
-AFK_USERS: dict[int, dict] = {}
 
 
 def get_bot_ram() -> str:
@@ -64,17 +54,6 @@ def get_system_stats() -> str:
     )
 
 
-def _format_duration(seconds: float) -> str:
-    secs = int(seconds)
-    if secs < 60:
-        return f"{secs}s"
-    mins, secs = divmod(secs, 60)
-    if mins < 60:
-        return f"{mins}m {secs}s"
-    hrs, mins = divmod(mins, 60)
-    return f"{hrs}h {mins}m"
-
-
 def get_help_keyboard():
     return InlineKeyboardMarkup([
         [
@@ -82,8 +61,32 @@ def get_help_keyboard():
             InlineKeyboardButton("Fun & Utility", callback_data="help_fun"),
         ],
         [
+            InlineKeyboardButton("🛡 Anti-Spam", callback_data="help_as_menu"),
+        ],
+        [
             InlineKeyboardButton("Close", callback_data="help_close"),
         ],
+    ])
+
+
+def get_antispam_keyboard():
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("📜 Commands", callback_data="help_as_cmds"),
+            InlineKeyboardButton("⚙️ Features", callback_data="help_as_feat"),
+        ],
+        [
+            InlineKeyboardButton("ℹ️ Limits (Kya Nahi)", callback_data="help_as_lim"),
+        ],
+        [
+            InlineKeyboardButton("⬅️ Back to Help", callback_data="help_main"),
+        ],
+    ])
+
+
+def get_back_to_as_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("⬅️ Back to Anti-Spam", callback_data="help_as_menu")],
     ])
 
 
@@ -93,6 +96,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Hello {user}! Main *Vexena* hoon — aapka group management bot.\n"
         "Saare commands dekhne ke liye /help dabao.",
         parse_mode="Markdown",
+        reply_markup=get_help_keyboard(),
     )
 
 
@@ -127,46 +131,6 @@ async def remind_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
     asyncio.create_task(send_reminder())
-
-
-async def afk_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
-    reason = " ".join(context.args) if context.args else "Busy hoon"
-    AFK_USERS[user.id] = {
-        "name": user.first_name,
-        "reason": reason,
-        "since": time.time(),
-    }
-    await update.message.reply_text(
-        f"*{user.first_name}* ab AFK hai!\n• *Reason:* {reason}",
-        parse_mode="Markdown",
-    )
-
-
-async def afk_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Agar AFK user message kare to AFK hata deta hai; reply pe batata hai."""
-    msg = update.effective_message
-    user = update.effective_user
-    if not msg or not user:
-        return
-
-    if user.id in AFK_USERS:
-        data = AFK_USERS.pop(user.id)
-        away = _format_duration(time.time() - data["since"])
-        await msg.reply_text(
-            f"Welcome back *{user.first_name}*! Aap `{away}` baad wapas aaye.",
-            parse_mode="Markdown",
-        )
-
-    if msg.reply_to_message and msg.reply_to_message.from_user:
-        replied_id = msg.reply_to_message.from_user.id
-        if replied_id in AFK_USERS:
-            data = AFK_USERS[replied_id]
-            away = _format_duration(time.time() - data["since"])
-            await msg.reply_text(
-                f"*{data['name']}* abhi AFK hai (`{away}` se).\n• *Reason:* {data['reason']}",
-                parse_mode="Markdown",
-            )
 
 
 async def poll_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -252,7 +216,13 @@ async def help_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
 
-    if query.data == "help_mod":
+    if query.data == "help_main":
+        await query.edit_message_text(
+            "✦ *Vexena Help Menu*\nNeeche se category select karo:",
+            parse_mode="Markdown",
+            reply_markup=get_help_keyboard(),
+        )
+    elif query.data == "help_mod":
         text = (
             "*Moderation Commands (Admins)*\n"
             "• `/ban` — reply karke ban\n"
@@ -271,7 +241,7 @@ async def help_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         text = (
             "*Fun & Utility*\n"
             "• `/remind <mins> <msg>` — Quick reminder\n"
-            "• `/afk [reason]` — AFK mode ON/auto-OFF\n"
+            "• `/afk [reason]` — AFK mode ON/auto-OFF (DB synced)\n"
             "• `/poll Q | Opt1 | Opt2` — Quick poll\n"
             "• `/rps` — Rock Paper Scissors (buttons)\n"
             "• `/truth` `/dare` — Party game\n"
@@ -285,6 +255,58 @@ async def help_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text(
             text, parse_mode="Markdown", reply_markup=get_help_keyboard()
         )
+    elif query.data == "help_as_menu":
+        text = (
+            "🛡 *Anti-Spam Module*\n\n"
+            "Apne group ko flood, links, scam keywords, aur raids se bachane ke liye.\n"
+            "Neeche se select karo:"
+        )
+        await query.edit_message_text(
+            text, parse_mode="Markdown", reply_markup=get_antispam_keyboard()
+        )
+    elif query.data == "help_as_cmds":
+        text = (
+            "🛡 *Anti-Spam Commands (Admin Only)*\n\n"
+            "• `/antispam` — Status, Raid Shield & DB stats\n"
+            "• `/antispam on` — Anti-Spam chalu karo\n"
+            "• `/antispam off` — Anti-Spam band karo\n"
+            "• `/antispam unlock` — Raid lockdown hatao\n"
+            "• `/antispam reload` — Keywords reload karo (Local + MongoDB)\n"
+            "• `/allow <word>` — Word/domain whitelist karo\n"
+            "• `/reportspam` — Reply karke spam sikhao + delete karo\n"
+            "• `/trust` — User ka Trust Score & Watchlist status dekho"
+        )
+        await query.edit_message_text(
+            text, parse_mode="Markdown", reply_markup=get_back_to_as_keyboard()
+        )
+    elif query.data == "help_as_feat":
+        text = (
+            "⚙️ *Anti-Spam Kya Kar Sakta Hai*\n\n"
+            "• *Flood Guard:* 5s mein 5+ messages delete karta hai\n"
+            "• *Duplicate Filter:* 3x same message delete karta hai\n"
+            "• *Link Blocker:* Normal + hidden links block karta hai\n"
+            "• *Caps & Emoji Shield:* 75%+ CAPS aur 10+ emoji bombs rokta hai\n"
+            "• *Scam Keywords:* `spam_words.txt` + MongoDB regex filter\n"
+            "• *Self-Learning:* `/reportspam` se seekhe patterns (60%+ match) rokta hai\n"
+            "• *Raid Shield:* 10s mein 5+ joins par admin alert (5m lock)\n"
+            "• *Trust & Watchlist:* Score `-6` hone par admin Mute/Ignore alert\n"
+            "• *DB Sync:* Restart ke baad bhi settings aur trust safe rehta hai"
+        )
+        await query.edit_message_text(
+            text, parse_mode="Markdown", reply_markup=get_back_to_as_keyboard()
+        )
+    elif query.data == "help_as_lim":
+        text = (
+            "ℹ️ *Anti-Spam Ki Limits (Kya Nahi Karta)*\n\n"
+            "• Group *Admins/Owner* par action nahi leta\n"
+            "• Photo/Video ke *andar likha text (OCR)* nahi padhta (sirf caption)\n"
+            "• Voice/Audio ka content scan nahi karta\n"
+            "• Auto *permanent ban* nahi karta (sirf delete + 30m mute alert)\n"
+            "• Sirf *Groups* mein kaam karta hai, DM mein nahi"
+        )
+        await query.edit_message_text(
+            text, parse_mode="Markdown", reply_markup=get_back_to_as_keyboard()
+        )
     elif query.data == "help_close":
         await query.message.delete()
 
@@ -292,7 +314,6 @@ async def help_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 def register_handlers(app: Application):
     app.add_handler(CommandHandler("start", start_cmd))
     app.add_handler(CommandHandler("remind", remind_cmd))
-    app.add_handler(CommandHandler("afk", afk_cmd))
     app.add_handler(CommandHandler("poll", poll_cmd))
     app.add_handler(CommandHandler("admins", admins_cmd))
     app.add_handler(CommandHandler("id", id_cmd))
@@ -300,4 +321,3 @@ def register_handlers(app: Application):
     app.add_handler(CommandHandler("stats", stats_cmd))
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CallbackQueryHandler(help_callback, pattern="^help_"))
-    app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, afk_watcher), group=1)
