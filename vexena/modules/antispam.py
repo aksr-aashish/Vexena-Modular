@@ -30,6 +30,7 @@ FLOOD_WINDOW = 5.0
 # Duplicate tracker: {(chat_id, user_id): {"text": str, "count": int}}
 DUP_TRACKER: dict[tuple[int, int], dict] = {}
 DUP_LIMIT = 3
+MAX_TRACKER_SIZE = 2000  # Termux RAM leak prevention
 
 # Raid Shield: {chat_id: deque([join_timestamps])}
 JOIN_TRACKER: dict[int, deque] = defaultdict(lambda: deque(maxlen=8))
@@ -49,8 +50,8 @@ WATCHLIST_COOLDOWN: dict[tuple[int, int], float] = {}
 WATCHLIST_PROMPT_OPEN: dict[tuple[int, int], bool] = {}
 WATCHLIST_COOLDOWN_SECS = 600  # 10 min tak same user ka dubara alert nahi
 
-# Admin Cache (5 min) — bar-bar API call bachane ke liye
-ADMIN_CACHE: dict[int, tuple[float, list[tuple[int, str]]]] = {}
+# Admin Cache (5 min): {chat_id: (timestamp, admin_id_set, [(uid, name), ...])}
+ADMIN_CACHE: dict[int, tuple[float, set[int], list[tuple[int, str]]]] = {}
 ADMIN_CACHE_TTL = 300
 
 # Self-Learning: Recent spam fingerprints
@@ -76,6 +77,19 @@ SPAM_FILE = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "spam_words.txt"
 )
 
+SCAM_KEYWORDS: list[str] = []
+KW_PATTERN: re.Pattern | None = None
+
+
+def compile_kw_pattern(keywords: list[str]) -> re.Pattern | None:
+    """Saare spam keywords ko ek single fast regex mein compile karta hai."""
+    if not keywords:
+        return None
+    escaped = [re.escape(k) for k in keywords if k]
+    if not escaped:
+        return None
+    return re.compile("|".join(escaped), re.IGNORECASE)
+
 
 def normalize_text(text: str) -> str:
     """Fancy Unicode fonts (e.g. 𝐟𝐫𝐞𝐞) ko normal ASCII lowercase mein badalta hai."""
@@ -95,6 +109,7 @@ def load_spam_keywords() -> list[str]:
 
 
 def save_new_spam_phrase(phrase: str) -> bool:
+    global KW_PATTERN
     phrase = phrase.strip().lower()
     if not phrase or phrase in SCAM_KEYWORDS:
         return False
@@ -102,6 +117,7 @@ def save_new_spam_phrase(phrase: str) -> bool:
         with open(SPAM_FILE, "a", encoding="utf-8") as f:
             f.write(f"\n{phrase}")
         SCAM_KEYWORDS.append(phrase)
+        KW_PATTERN = compile_kw_pattern(SCAM_KEYWORDS)
         return True
     except OSError:
         return False
@@ -112,8 +128,8 @@ def extract_words(text: str) -> set[str]:
     return {w for w in words if w not in STOPWORDS}
 
 
-def is_similar_to_learned_spam(text: str) -> bool:
-    words = extract_words(text)
+def is_similar_to_learned_spam(clean_text: str) -> bool:
+    words = set(re.findall(r"[a-zA-Z0-9]{4,}", clean_text)) - STOPWORDS
     if len(words) < 3:
         return False
     for spam_set in LEARNED_SPAM_SETS:
@@ -145,24 +161,29 @@ def is_emoji_bomb(text: str) -> bool:
     return len(EMOJI_PATTERN.findall(text)) >= 10
 
 
-async def get_cached_admin_mentions(chat) -> str:
-    """5 min cache se owner + admins ka clean mention string banata hai (low API load)."""
+async def get_cached_admins(chat) -> tuple[set[int], list[tuple[int, str]]]:
+    """5 min cache se admin ID set (O(1) lookup) aur mention list fetch karta hai."""
     now = time.monotonic()
     cached = ADMIN_CACHE.get(chat.id)
     if cached and (now - cached[0]) < ADMIN_CACHE_TTL:
-        admins = cached[1]
-    else:
-        try:
-            raw_admins = await chat.get_administrators()
-            admins = [
-                (m.user.id, m.user.first_name)
-                for m in raw_admins
-                if not m.user.is_bot
-            ]
-            ADMIN_CACHE[chat.id] = (now, admins)
-        except TelegramError:
-            return "Admins"
+        return cached[1], cached[2]
+    try:
+        raw_admins = await chat.get_administrators()
+        admins_list = [
+            (m.user.id, m.user.first_name)
+            for m in raw_admins
+            if not m.user.is_bot
+        ]
+        admin_ids = {uid for uid, _ in admins_list}
+        ADMIN_CACHE[chat.id] = (now, admin_ids, admins_list)
+        return admin_ids, admins_list
+    except TelegramError:
+        return set(), []
 
+
+async def get_cached_admin_mentions(chat) -> str:
+    """5 min cache se owner + admins ka clean mention string banata hai."""
+    _, admins = await get_cached_admins(chat)
     if not admins:
         return "Admins"
     return " ".join(f"[{name}](tg://user?id={uid})" for uid, name in admins[:5])
@@ -218,7 +239,9 @@ async def apply_penalty(chat, user, msg, key, penalty: int, reason: str):
             pass
 
 
+# Startup par load & compile
 SCAM_KEYWORDS = load_spam_keywords()
+KW_PATTERN = compile_kw_pattern(SCAM_KEYWORDS)
 
 
 def is_enabled(chat_id: int) -> bool:
@@ -358,7 +381,7 @@ async def antispam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await is_admin(update):
         return
 
-    global SCAM_KEYWORDS
+    global SCAM_KEYWORDS, KW_PATTERN
     chat_id = update.effective_chat.id
 
     if not context.args:
@@ -394,8 +417,9 @@ async def antispam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Raid Shield *unlock* kar diya gaya.", parse_mode="Markdown")
     elif arg == "reload":
         SCAM_KEYWORDS = load_spam_keywords()
+        KW_PATTERN = compile_kw_pattern(SCAM_KEYWORDS)
         await update.message.reply_text(
-            f"🔄 `spam_words.txt` reload ho gayi (`{len(SCAM_KEYWORDS)}` words).",
+            f"🔄 `spam_words.txt` reload & re-compiled (`{len(SCAM_KEYWORDS)}` words).",
             parse_mode="Markdown",
         )
     else:
@@ -436,11 +460,11 @@ async def reportspam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Is message mein text nahi hai jo seekh sakoon.")
         return
 
-    words = extract_words(text)
+    words = extract_words(text[:500])
     if words:
         LEARNED_SPAM_SETS.append(words)
 
-    clean = normalize_text(text)
+    clean = normalize_text(text[:500])
     phrase = clean[:60].strip() if len(clean) <= 60 else " ".join(sorted(words)[:4])
     saved = save_new_spam_phrase(phrase)
 
@@ -490,11 +514,9 @@ async def spam_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_enabled(chat.id):
         return
 
-    try:
-        member = await chat.get_member(user.id)
-        if member.status in ("administrator", "creator"):
-            return
-    except TelegramError:
+    # O(1) cached admin check — har message par Telegram API call nahi hogi
+    admin_ids, _ = await get_cached_admins(chat)
+    if user.id in admin_ids:
         return
 
     now = time.monotonic()
@@ -510,6 +532,12 @@ async def spam_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = (msg.text or msg.caption or "").strip()
     key = (chat.id, user.id)
 
+    # Termux RAM leak prevention
+    if len(FLOOD_TRACKER) > MAX_TRACKER_SIZE:
+        FLOOD_TRACKER.clear()
+    if len(DUP_TRACKER) > MAX_TRACKER_SIZE:
+        DUP_TRACKER.clear()
+
     # 1. Flood Check
     history = FLOOD_TRACKER[key]
     history.append(now)
@@ -521,11 +549,14 @@ async def spam_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not text:
         return
 
-    clean_text = normalize_text(text)
+    # Sirf first 500 chars scan (CPU fast rakhne ke liye)
+    sample_text = text[:500]
+    clean_text = normalize_text(sample_text)
     compact_text = re.sub(r"\s+", "", clean_text)
 
     # Whitelisted item check
-    if any(w in clean_text for w in WHITELIST[chat.id]):
+    wl = WHITELIST.get(chat.id)
+    if wl and any(w in clean_text for w in wl):
         USER_TRUST[key] += 1
         return
 
@@ -545,45 +576,15 @@ async def spam_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
         DUP_TRACKER[key] = {"text": clean_text, "count": 1}
 
     # 4. Caps-Lock & Emoji Bomb Check
-    if is_caps_spam(text):
+    if is_caps_spam(sample_text):
         await apply_penalty(chat, user, msg, key, 1, "excessive CAPS spam")
         return
 
-    if is_emoji_bomb(text):
+    if is_emoji_bomb(sample_text):
         await apply_penalty(chat, user, msg, key, 1, "emoji bomb spam")
         return
 
-    # 5. Scam Keywords Check (from spam_words.txt)
-    if any(kw in clean_text for kw in SCAM_KEYWORDS):
+    # 5. Pre-compiled Regex Scam Keywords Check
+    if KW_PATTERN and KW_PATTERN.search(clean_text):
         LEARNED_SPAM_SETS.append(extract_words(clean_text))
-        await apply_penalty(chat, user, msg, key, 3, "suspected spam keyword")
-        return
-
-    # 6. Self-Learning Similarity Check
-    if is_similar_to_learned_spam(clean_text):
-        await apply_penalty(chat, user, msg, key, 2, "matched learned spam pattern")
-        return
-
-    # Agar pehle se Watchlist user hai aur normal message bheja -> silent admin prompt (cooldown protected)
-    if USER_TRUST[key] <= WATCHLIST_THRESHOLD:
-        await notify_admins_watchlist(chat, user, "Watchlist user sent a message")
-        return
-
-    USER_TRUST[key] += 1
-
-
-def register_handlers(app: Application):
-    app.add_handler(CommandHandler("antispam", antispam_cmd))
-    app.add_handler(CommandHandler("allow", allow_cmd))
-    app.add_handler(CommandHandler("reportspam", reportspam_cmd))
-    app.add_handler(CommandHandler("trust", trust_cmd))
-    app.add_handler(CallbackQueryHandler(raid_permission_callback, pattern="^raid_"))
-    app.add_handler(CallbackQueryHandler(watchlist_callback, pattern="^wl_"))
-    app.add_handler(
-        MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, raid_watcher),
-        group=2,
-    )
-    app.add_handler(
-        MessageHandler((filters.ALL & ~filters.COMMAND), spam_watcher),
-        group=2,
-    )
+        await apply_penalty(chat, user, msg, key, 3, "suspected spam keywo
