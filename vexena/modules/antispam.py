@@ -581,4 +581,91 @@ async def spam_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if len(FLOOD_TRACKER) > MAX_TRACKER_SIZE:
         FLOOD_TRACKER.clear()
-    if len(DUP_TRACKER) > MAX_
+    if len(DUP_TRACKER) > MAX_TRACKER_SIZE:
+        DUP_TRACKER.clear()
+
+    # 1. Flood Check
+    history = FLOOD_TRACKER[key]
+    history.append(now)
+    if len(history) >= FLOOD_LIMIT and (now - history[0]) <= FLOOD_WINDOW:
+        history.clear()
+        await apply_penalty(chat, user, msg, key, 3, "flooding")
+        return
+
+    if not text:
+        return
+
+    sample_text = text[:500]
+    clean_text = normalize_text(sample_text)
+    compact_text = re.sub(r"\s+", "", clean_text)
+
+    wl = WHITELIST.get(chat.id)
+    if wl and any(w in clean_text for w in wl):
+        USER_TRUST[key] += 1
+        return
+
+    # 2. Hidden Link / Entity Link Check
+    if has_hidden_link(msg) or LINK_PATTERN.search(clean_text) or LINK_PATTERN.search(compact_text):
+        await apply_penalty(chat, user, msg, key, 2, "unauthorized/hidden link")
+        return
+
+    # 3. Duplicate Message Check
+    dup = DUP_TRACKER.get(key)
+    if dup and dup["text"] == clean_text:
+        dup["count"] += 1
+        if dup["count"] >= DUP_LIMIT:
+            await apply_penalty(chat, user, msg, key, 2, "duplicate spam")
+            return
+    else:
+        DUP_TRACKER[key] = {"text": clean_text, "count": 1}
+
+    # 4. Caps-Lock & Emoji Bomb Check
+    if is_caps_spam(sample_text):
+        await apply_penalty(chat, user, msg, key, 1, "excessive CAPS spam")
+        return
+
+    if is_emoji_bomb(sample_text):
+        await apply_penalty(chat, user, msg, key, 1, "emoji bomb spam")
+        return
+
+    # 5. Pre-compiled Regex Scam Keywords Check
+    if KW_PATTERN and KW_PATTERN.search(clean_text):
+        words = extract_words(clean_text)
+        LEARNED_SPAM_SETS.append(words)
+        asyncio.create_task(repo.save_learned_pattern(words))
+        await apply_penalty(chat, user, msg, key, 3, "suspected spam keyword")
+        return
+
+    # 6. Self-Learning Similarity Check
+    if is_similar_to_learned_spam(clean_text):
+        await apply_penalty(chat, user, msg, key, 2, "matched learned spam pattern")
+        return
+
+    if USER_TRUST[key] <= WATCHLIST_THRESHOLD:
+        await notify_admins_watchlist(chat, user, "Watchlist user sent a message")
+        return
+
+    USER_TRUST[key] += 1
+
+
+def register_handlers(app: Application):
+    app.add_handler(CommandHandler("antispam", antispam_cmd))
+    app.add_handler(CommandHandler("allow", allow_cmd))
+    app.add_handler(CommandHandler("reportspam", reportspam_cmd))
+    app.add_handler(CommandHandler("trust", trust_cmd))
+    app.add_handler(CallbackQueryHandler(raid_permission_callback, pattern="^raid_"))
+    app.add_handler(CallbackQueryHandler(watchlist_callback, pattern="^wl_"))
+    app.add_handler(
+        MessageHandler(
+            filters.ChatType.GROUPS & filters.StatusUpdate.NEW_CHAT_MEMBERS,
+            raid_watcher,
+        ),
+        group=2,
+    )
+    app.add_handler(
+        MessageHandler(
+            filters.ChatType.GROUPS & (filters.ALL & ~filters.COMMAND),
+            spam_watcher,
+        ),
+        group=2,
+    )
