@@ -223,4 +223,81 @@ async def info_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else update.effective_user
     )
     username = f"@{target.username}" if target.username else "None"
-    member = await
+    member = await update.effective_chat.get_member(target.id)
+
+    text = (
+        f"*User Info*\n"
+        f"• *Name:* {target.first_name}\n"
+        f"• *Username:* {username}\n"
+        f"• *User ID:* `{target.id}`\n"
+        f"• *Status:* `{member.status}`\n"
+        f"• *Is Bot:* `{'Yes' if target.is_bot else 'No'}`"
+    )
+    await update.message.reply_text(text, parse_mode="Markdown")
+
+
+async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(get_system_stats(), parse_mode="Markdown")
+
+
+async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "✦ *Vexena Help Menu*\nNeeche se category select karo:",
+        parse_mode="Markdown",
+        reply_markup=get_help_keyboard(),
+    )
+
+
+async def help_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+
+    if query.data == "help_mod":
+        text = (
+            "*Moderation Commands (Admins)*\n"
+            "• `/ban` — reply karke ban\n"
+            "• `/mute [mins]` — reply karke mute (default 30m)\n"
+            "• `/unmute` — reply karke unmute\n"
+            "• `/warn` — 3/3 warnings par 1h auto-mute\n"
+            "• `/del` — reply wala message delete\n"
+            "• `/purge` — reply se neeche tak bulk delete\n"
+            "• `/pin` — reply wala message pin\n"
+            "• `/unpin` — message unpin"
+        )
+        await query.edit_message_text(
+            text, parse_mode="Markdown", reply_markup=get_help_keyboard()
+        )
+    elif query.data == "help_fun":
+        text = (
+            "*Fun & Utility*\n"
+            "• `/remind <mins> <msg>` — Quick reminder\n"
+            "• `/afk [reason]` — AFK mode ON/auto-OFF\n"
+            "• `/poll Q | Opt1 | Opt2` — Quick poll\n"
+            "• `/rps` — Rock Paper Scissors (buttons)\n"
+            "• `/truth` `/dare` — Party game\n"
+            "• `/admins` — Group admins list\n"
+            "• `/id` — Chat ID aur User ID\n"
+            "• `/info` — User ki poori profile info\n"
+            "• `/stats` — Bot aur system stats\n"
+            "• `/vibe` `/roast` `/ship` `/decide`\n"
+            "• `/dice` `/dart` `/football` `/slot` `/coin`"
+        )
+        await query.edit_message_text(
+            text, parse_mode="Markdown", reply_markup=get_help_keyboard()
+        )
+    elif query.data == "help_close":
+        await query.message.delete()
+
+
+def register_handlers(app: Application):
+    app.add_handler(CommandHandler("start", start_cmd))
+    app.add_handler(CommandHandler("remind", remind_cmd))
+    app.add_handler(CommandHandler("afk", afk_cmd))
+    app.add_handler(CommandHandler("poll", poll_cmd))
+    app.add_handler(CommandHandler("admins", admins_cmd))
+    app.add_handler(CommandHandler("id", id_cmd))
+    app.add_handler(CommandHandler("info", info_cmd))
+    app.add_handler(CommandHandler("stats", stats_cmd))
+    app.add_handler(CommandHandler("help", help_cmd))
+    app.add_handler(CallbackQueryHandler(help_callback, pattern="^help_"))
+    app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, afk_watcher), group=1)
