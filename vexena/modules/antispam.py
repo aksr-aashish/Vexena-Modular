@@ -33,16 +33,25 @@ DUP_LIMIT = 3
 
 # Raid Shield: {chat_id: deque([join_timestamps])}
 JOIN_TRACKER: dict[int, deque] = defaultdict(lambda: deque(maxlen=8))
-RAID_JOIN_LIMIT = 5            # 5+ joins
-RAID_WINDOW = 10.0             # within 10 seconds
+RAID_JOIN_LIMIT = 5
+RAID_WINDOW = 10.0
 RAID_LOCK_UNTIL: dict[int, float] = {}
-RAID_COOLDOWN_UNTIL: dict[int, float] = {}  # "No" bolne par scan band (load kam)
-RAID_PROMPT_OPEN: dict[int, bool] = {}      # Ek time par sirf 1 prompt
-RAID_COOLDOWN_SECS = 300       # 5 minutes cooldown
+RAID_COOLDOWN_UNTIL: dict[int, float] = {}
+RAID_PROMPT_OPEN: dict[int, bool] = {}
+RAID_COOLDOWN_SECS = 300
 
 # Self-Learning: User Trust Score {(chat_id, user_id): score}
 USER_TRUST: dict[tuple[int, int], int] = defaultdict(int)
-WATCHLIST_MUTE_THRESHOLD = -6
+WATCHLIST_THRESHOLD = -6
+
+# Smart Alert Cooldown & Prompt Tracker (Low Load)
+WATCHLIST_COOLDOWN: dict[tuple[int, int], float] = {}
+WATCHLIST_PROMPT_OPEN: dict[tuple[int, int], bool] = {}
+WATCHLIST_COOLDOWN_SECS = 600  # 10 min tak same user ka dubara alert nahi
+
+# Admin Cache (5 min) — bar-bar API call bachane ke liye
+ADMIN_CACHE: dict[int, tuple[float, list[tuple[int, str]]]] = {}
+ADMIN_CACHE_TTL = 300
 
 # Self-Learning: Recent spam fingerprints
 LEARNED_SPAM_SETS: deque[set[str]] = deque(maxlen=100)
@@ -136,27 +145,71 @@ def is_emoji_bomb(text: str) -> bool:
     return len(EMOJI_PATTERN.findall(text)) >= 10
 
 
+async def get_cached_admin_mentions(chat) -> str:
+    """5 min cache se owner + admins ka clean mention string banata hai (low API load)."""
+    now = time.monotonic()
+    cached = ADMIN_CACHE.get(chat.id)
+    if cached and (now - cached[0]) < ADMIN_CACHE_TTL:
+        admins = cached[1]
+    else:
+        try:
+            raw_admins = await chat.get_administrators()
+            admins = [
+                (m.user.id, m.user.first_name)
+                for m in raw_admins
+                if not m.user.is_bot
+            ]
+            ADMIN_CACHE[chat.id] = (now, admins)
+        except TelegramError:
+            return "Admins"
+
+    if not admins:
+        return "Admins"
+    # Max 5 admins tag karein taaki message spammy na ho
+    return " ".join(f"[{name}](tg://user?id={uid})" for uid, name in admins[:5])
+
+
+async def notify_admins_watchlist(chat, user, trigger: str):
+    """Watchlist user dikhne par Owner/Admin ko tag karke Mute/Ignore poochta hai."""
+    key = (chat.id, user.id)
+    now = time.monotonic()
+
+    if now < WATCHLIST_COOLDOWN.get(key, 0) or WATCHLIST_PROMPT_OPEN.get(key, False):
+        return
+
+    WATCHLIST_PROMPT_OPEN[key] = True
+    score = USER_TRUST[key]
+    mentions = await get_cached_admin_mentions(chat)
+
+    keyboard = InlineKeyboardMarkup([[
+        InlineKeyboardButton("🔇 Mute (30m)", callback_data=f"wl_mute_{user.id}"),
+        InlineKeyboardButton("✅ Ignore", callback_data=f"wl_ign_{user.id}"),
+    ]])
+
+    try:
+        await chat.send_message(
+            f"⚠️ *Potential Spammer Alert*\n"
+            f"• *User:* {user.first_name} (`{user.id}`)\n"
+            f"• *Trust Score:* `{score}` (Watchlist)\n"
+            f"• *Trigger:* {trigger}\n\n"
+            f"{mentions} — Ise mute karna hai ya ignore?",
+            parse_mode="Markdown",
+            reply_markup=keyboard,
+        )
+    except TelegramError:
+        WATCHLIST_PROMPT_OPEN[key] = False
+
+
 async def apply_penalty(chat, user, msg, key, penalty: int, reason: str):
+    """Sirf message delete + Trust Score kam. Auto-mute/ban nahi — Admin se poochega."""
     USER_TRUST[key] -= penalty
     try:
         await msg.delete()
     except TelegramError:
         pass
 
-    if USER_TRUST[key] <= WATCHLIST_MUTE_THRESHOLD:
-        try:
-            await chat.restrict_member(
-                user.id,
-                ChatPermissions(can_send_messages=False),
-                until_date=timedelta(minutes=15),
-            )
-            USER_TRUST[key] = -2
-            await chat.send_message(
-                f"🛡 {user.first_name} ko baar-baar spam ({reason}) ke liye *15 min mute* kar diya gaya.",
-                parse_mode="Markdown",
-            )
-        except TelegramError:
-            pass
+    if USER_TRUST[key] <= WATCHLIST_THRESHOLD:
+        await notify_admins_watchlist(chat, user, reason)
     else:
         try:
             await chat.send_message(
@@ -174,7 +227,7 @@ def is_enabled(chat_id: int) -> bool:
 
 
 async def raid_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """5+ joins in 10s -> Group mein Admin/Owner se permission maangta hai."""
+    """New joins: 1) Watchlist user check, 2) Raid Shield check."""
     msg = update.effective_message
     chat = update.effective_chat
     if not msg or not chat or not msg.new_chat_members or not is_enabled(chat.id):
@@ -182,7 +235,14 @@ async def raid_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     now = time.monotonic()
 
-    # Agar admin ne "No" bola hai ya pehle se lock/prompt active hai -> scan skip (zero load)
+    # 1. Check agar koi Watchlist user dubara join hua ho
+    for member in msg.new_chat_members:
+        if member.is_bot:
+            continue
+        if USER_TRUST.get((chat.id, member.id), 0) <= WATCHLIST_THRESHOLD:
+            await notify_admins_watchlist(chat, member, "Watchlist user rejoined group")
+
+    # 2. Raid Shield check (cooldown ya active lock mein skip)
     if (
         now < RAID_COOLDOWN_UNTIL.get(chat.id, 0)
         or now < RAID_LOCK_UNTIL.get(chat.id, 0)
@@ -214,12 +274,10 @@ async def raid_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def raid_permission_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Sirf Owner ya Admin hi Raid Shield enable/ignore kar sakta hai."""
     query = update.callback_query
     user = query.from_user
     chat = query.message.chat
 
-    # Check admin / owner status
     try:
         member = await chat.get_member(user.id)
         if member.status not in ("administrator", "creator"):
@@ -234,7 +292,7 @@ async def raid_permission_callback(update: Update, context: ContextTypes.DEFAULT
     now = time.monotonic()
 
     if query.data.startswith("raid_yes_"):
-        RAID_LOCK_UNTIL[chat.id] = now + 300  # 5 min lockdown
+        RAID_LOCK_UNTIL[chat.id] = now + 300
         RAID_COOLDOWN_UNTIL[chat.id] = 0
         await query.edit_message_text(
             f"🛡 *Raid Shield ON* ({user.first_name} ne approve kiya).\n"
@@ -244,11 +302,55 @@ async def raid_permission_callback(update: Update, context: ContextTypes.DEFAULT
         )
     elif query.data.startswith("raid_no_"):
         RAID_LOCK_UNTIL[chat.id] = 0
-        RAID_COOLDOWN_UNTIL[chat.id] = now + RAID_COOLDOWN_SECS  # 5 min tak join-scan band
+        RAID_COOLDOWN_UNTIL[chat.id] = now + RAID_COOLDOWN_SECS
         JOIN_TRACKER[chat.id].clear()
         await query.edit_message_text(
             f"Ignored by *{user.first_name}*.\n"
             "Load kam rakhne ke liye agle *5 minute* tak join-scanning band rahegi.",
+            parse_mode="Markdown",
+        )
+
+
+async def watchlist_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Admin/Owner ka Mute ya Ignore decision handle karta hai."""
+    query = update.callback_query
+    admin_user = query.from_user
+    chat = query.message.chat
+
+    try:
+        member = await chat.get_member(admin_user.id)
+        if member.status not in ("administrator", "creator"):
+            await query.answer("Sirf Owner ya Admin yeh action le sakte hain!", show_alert=True)
+            return
+    except TelegramError:
+        await query.answer("Permission check fail hui.", show_alert=True)
+        return
+
+    await query.answer()
+    parts = query.data.split("_")
+    action = parts[1]
+    target_id = int(parts[2])
+    key = (chat.id, target_id)
+
+    WATCHLIST_PROMPT_OPEN[key] = False
+    WATCHLIST_COOLDOWN[key] = time.monotonic() + WATCHLIST_COOLDOWN_SECS
+
+    if action == "mute":
+        try:
+            await chat.restrict_member(
+                target_id,
+                ChatPermissions(can_send_messages=False),
+                until_date=timedelta(minutes=30),
+            )
+            await query.edit_message_text(
+                f"🔇 User `{target_id}` ko *{admin_user.first_name}* ne 30 min ke liye mute kar diya.",
+                parse_mode="Markdown",
+            )
+        except TelegramError as e:
+            await query.edit_message_text(f"Mute nahi ho paya: {e.message}")
+    elif action == "ign":
+        await query.edit_message_text(
+            f"✅ Ignored by *{admin_user.first_name}* (agle 10 min is user ka alert nahi aayega).",
             parse_mode="Markdown",
         )
 
@@ -291,6 +393,202 @@ async def antispam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif arg == "unlock":
         RAID_LOCK_UNTIL[chat_id] = 0
         await update.message.reply_text("Raid Shield *unlock* kar diya gaya.", parse_mode="Markdown")
+    elif arg == "reload":
+        SCAM_KEYWORDS = load_spam_keywords()
+        await update.message.reply_text(
+            f"🔄 `spam_words.txt` reload ho gayi (`{len(SCAM_KEYWORDS)}` words).",
+            parse_mode="Markdown",
+        )
+    else:
+        await update.message.reply_text(
+            "Use: `/antispam on`, `off`, `unlock`, ya `reload`", parse_mode="Markdown"
+        )
+
+
+async def allow_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await is_admin(update):
+        return
+    if not context.args:
+        wl = WHITELIST[update.effective_chat.id]
+        text = ", ".join(f"`{w}`" for w in sorted(wl)) if wl else "Khali hai"
+        await update.message.reply_text(
+            f"Whitelist: {text}\nAdd karne ke liye: `/allow youtube.com`",
+            parse_mode="Markdown",
+        )
+        return
+
+    item = " ".join(context.args).strip().lower()
+    WHITELIST[update.effective_chat.id].add(item)
+    await update.message.reply_text(
+        f"`{item}` ko whitelist mein add kar diya gaya.", parse_mode="Markdown"
+    )
+
+
+async def reportspam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await is_admin(update) or not update.message.reply_to_message:
+        return
+
+    target_msg = update.message.reply_to_message
+    target_user = target_msg.from_user
+    chat_id = update.effective_chat.id
+    text = (target_msg.text or target_msg.caption or "").strip()
+
+    if not text:
+        await update.message.reply_text("Is message mein text nahi hai jo seekh sakoon.")
+        return
+
+    words = extract_words(text)
+    if words:
+        LEARNED_SPAM_SETS.append(words)
+
+    clean = normalize_text(text)
+    phrase = clean[:60].strip() if len(clean) <= 60 else " ".join(sorted(words)[:4])
+    saved = save_new_spam_phrase(phrase)
+
+    if target_user:
+        USER_TRUST[(chat_id, target_user.id)] -= 5
+
+    try:
+        await target_msg.delete()
+    except TelegramError:
+        pass
+
+    status = "aur `spam_words.txt` mein save kar liya!" if saved else "(pattern memory mein update ho gaya!)"
+    await update.message.reply_text(
+        f"🧠 *Learned New Spam!* Message delete kar diya {status}",
+        parse_mode="Markdown",
+    )
+
+
+async def trust_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    target = (
+        update.message.reply_to_message.from_user
+        if update.message.reply_to_message
+        else update.effective_user
+    )
+    score = USER_TRUST[(update.effective_chat.id, target.id)]
+    if score >= 20:
+        badge = "🟢 Trusted"
+    elif score >= 0:
+        badge = "🟡 Neutral"
+    else:
+        badge = "🔴 Watchlist"
+
+    await update.message.reply_text(
+        f"*{target.first_name} ka Trust Score:* `{score}` ({badge})",
+        parse_mode="Markdown",
+    )
+
+
+async def spam_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg = update.effective_message
+    user = update.effective_user
+    chat = update.effective_chat
+
+    if not msg or not user or not chat or chat.type == "private":
+        return
+
+    if not is_enabled(chat.id):
+        return
+
+    try:
+        member = await chat.get_member(user.id)
+        if member.status in ("administrator", "creator"):
+            return
+    except TelegramError:
+        return
+
+    now = time.monotonic()
+
+    # 0. Raid Shield active check -> non-admins ke messages delete
+    if now < RAID_LOCK_UNTIL.get(chat.id, 0):
+        try:
+            await msg.delete()
+        except TelegramError:
+            pass
+        return
+
+    text = (msg.text or msg.caption or "").strip()
+    key = (chat.id, user.id)
+
+    # 1. Flood Check
+    history = FLOOD_TRACKER[key]
+    history.append(now)
+    if len(history) >= FLOOD_LIMIT and (now - history[0]) <= FLOOD_WINDOW:
+        history.clear()
+        await apply_penalty(chat, user, msg, key, 3, "flooding")
+        return
+
+    if not text:
+        return
+
+    clean_text = normalize_text(text)
+    compact_text = re.sub(r"\s+", "", clean_text)
+
+    # Whitelisted item check
+    if any(w in clean_text for w in WHITELIST[chat.id]):
+        USER_TRUST[key] += 1
+        return
+
+    # 2. Hidden Link / Entity Link Check
+    if has_hidden_link(msg) or LINK_PATTERN.search(clean_text) or LINK_PATTERN.search(compact_text):
+        await apply_penalty(chat, user, msg, key, 2, "unauthorized/hidden link")
+        return
+
+    # 3. Duplicate Message Check
+    dup = DUP_TRACKER.get(key)
+    if dup and dup["text"] == clean_text:
+        dup["count"] += 1
+        if dup["count"] >= DUP_LIMIT:
+            await apply_penalty(chat, user, msg, key, 2, "duplicate spam")
+            return
+    else:
+        DUP_TRACKER[key] = {"text": clean_text, "count": 1}
+
+    # 4. Caps-Lock & Emoji Bomb Check
+    if is_caps_spam(text):
+        await apply_penalty(chat, user, msg, key, 1, "excessive CAPS spam")
+        return
+
+    if is_emoji_bomb(text):
+        await apply_penalty(chat, user, msg, key, 1, "emoji bomb spam")
+        return
+
+    # 5. Scam Keywords Check (from spam_words.txt)
+    if any(kw in clean_text for kw in SCAM_KEYWORDS):
+        LEARNED_SPAM_SETS.append(extract_words(clean_text))
+        await apply_penalty(chat, user, msg, key, 3, "suspected spam keyword")
+        return
+
+    # 6. Self-Learning Similarity Check
+    if is_similar_to_learned_spam(clean_text):
+        await apply_penalty(chat, user, msg, key, 2, "matched learned spam pattern")
+        return
+
+    # Agar pehle se Watchlist user hai aur normal message bheja -> silent admin prompt (cooldown protected)
+    if USER_TRUST[key] <= WATCHLIST_THRESHOLD:
+        await notify_admins_watchlist(chat, user, "Watchlist user sent a message")
+        return
+
+    USER_TRUST[key] += 1
+
+
+def register_handlers(app: Application):
+    app.add_handler(CommandHandler("antispam", antispam_cmd))
+    app.add_handler(CommandHandler("allow", allow_cmd))
+    app.add_handler(CommandHandler("reportspam", reportspam_cmd))
+    app.add_handler(CommandHandler("trust", trust_cmd))
+    app.add_handler(CallbackQueryHandler(raid_permission_callback, pattern="^raid_"))
+    app.add_handler(CallbackQueryHandler(watchlist_callback, pattern="^wl_"))
+    app.add_handler(
+        MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, raid_watcher),
+        group=2,
+    )
+    app.add_handler(
+        MessageHandler((filters.ALL & ~filters.COMMAND), spam_watcher),
+        group=2,
+    )
+down")
     elif arg == "reload":
         SCAM_KEYWORDS = load_spam_keywords()
         await update.message.reply_text(
