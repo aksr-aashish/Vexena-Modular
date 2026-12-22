@@ -20,30 +20,21 @@ BOT_START_TIME = time.time()
 AFK_USERS: dict[int, dict] = {}
 
 
-def get_ram_info() -> str:
-    """Android/Termux aur Linux par /proc/meminfo se RAM read karta hai."""
+def get_bot_ram() -> str:
+    """Sirf Vexena Python process ka exact RAM usage (MB) return karta hai."""
     try:
-        meminfo = {}
-        with open("/proc/meminfo", "r") as f:
+        with open("/proc/self/status", "r") as f:
             for line in f:
-                parts = line.split(":")
-                if len(parts) == 2:
-                    meminfo[parts[0].strip()] = int(parts[1].strip().split()[0])
-        total_kb = meminfo.get("MemTotal", 0)
-        avail_kb = meminfo.get("MemAvailable", meminfo.get("MemFree", 0))
-        used_kb = total_kb - avail_kb
-        if total_kb > 0:
-            used_gb = used_kb / (1024 ** 2)
-            total_gb = total_kb / (1024 ** 2)
-            pct = (used_kb / total_kb) * 100
-            return f"{used_gb:.2f} GB / {total_gb:.2f} GB ({pct:.1f}%)"
+                if line.startswith("VmRSS:"):
+                    kb = int(line.split()[1])
+                    return f"{kb / 1024:.1f} MB"
     except Exception:
         pass
     return "N/A"
 
 
 def get_system_stats() -> str:
-    """System stats (Uptime, CPU Load, RAM, Disk, Python) return karta hai."""
+    """System stats (Uptime, Bot RAM, CPU Load, Disk, Python) return karta hai."""
     uptime_secs = int(time.time() - BOT_START_TIME)
     uptime_str = str(timedelta(seconds=uptime_secs))
 
@@ -62,13 +53,11 @@ def get_system_stats() -> str:
     except Exception:
         disk_str = "N/A"
 
-    ram_str = get_ram_info()
-
     return (
         f"✦ *Vexena System Stats*\n"
         f"• *Uptime:* `{uptime_str}`\n"
+        f"• *Bot RAM:* `{get_bot_ram()}`\n"
         f"• *CPU:* `{cpu_str}`\n"
-        f"• *RAM:* `{ram_str}`\n"
         f"• *Disk:* `{disk_str}`\n"
         f"• *Python:* `{platform.python_version()}`\n"
         f"• *OS:* `{platform.system()} {platform.machine()}`"
@@ -297,6 +286,22 @@ async def help_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             text, parse_mode="Markdown", reply_markup=get_help_keyboard()
         )
     elif query.data == "help_close":
+        await query.message.delete()
+
+
+def register_handlers(app: Application):
+    app.add_handler(CommandHandler("start", start_cmd))
+    app.add_handler(CommandHandler("remind", remind_cmd))
+    app.add_handler(CommandHandler("afk", afk_cmd))
+    app.add_handler(CommandHandler("poll", poll_cmd))
+    app.add_handler(CommandHandler("admins", admins_cmd))
+    app.add_handler(CommandHandler("id", id_cmd))
+    app.add_handler(CommandHandler("info", info_cmd))
+    app.add_handler(CommandHandler("stats", stats_cmd))
+    app.add_handler(CommandHandler("help", help_cmd))
+    app.add_handler(CallbackQueryHandler(help_callback, pattern="^help_"))
+    app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, afk_watcher), group=1)
+data == "help_close":
         await query.message.delete()
 
 
