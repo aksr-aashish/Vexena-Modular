@@ -9,13 +9,13 @@ from config import BOT_TOKEN
 from vexena.db import init_databases, close_databases
 from vexena.modules.antispam import load_db_cache
 from vexena.modules.afk import load_afk_cache
+from vexena.modules.welcome import load_welcome_cache
 import vexena.modules
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO,
 )
-# httpx ke baar-baar aane wale getUpdates 200 OK logs hide karne ke liye
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 
@@ -27,6 +27,7 @@ async def post_init(app: Application):
     await init_databases()
     await load_db_cache()
     await load_afk_cache()
+    await load_welcome_cache()
     logger.info("✦ Vexena online hai (Databases + Cache synced)!")
 
 
