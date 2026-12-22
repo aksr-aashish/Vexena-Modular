@@ -1,6 +1,6 @@
 # Vexena Bot Configuration (Direct Mode — Abhi ke liye)
 
-BOT_TOKEN = "APNA_TELEGRAM_BOT_TOKEN"
+BOT_TOKEN = "9070902138:AAFK4tsdRQSp0HMIvtuiN07O2Ei-U05f6lM"
 
 # Aiven PostgreSQL
 POSTGRES_URL = (
