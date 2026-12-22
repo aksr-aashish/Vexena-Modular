@@ -1,3 +1,4 @@
+import asyncio
 import os
 import re
 import time
@@ -15,11 +16,10 @@ from telegram.ext import (
     filters,
 )
 from vexena.utils.helpers import is_admin
+from vexena.db import repo
 
-# Per-group toggle (Phase 2 mein PostgreSQL mein save hoga)
+# In-memory Write-Through Cache (PostgreSQL + MongoDB se synced)
 ANTISPAM_ENABLED: dict[int, bool] = {}
-
-# Per-group whitelist (allowed words/domains)
 WHITELIST: dict[int, set[str]] = defaultdict(set)
 
 # Flood tracker: {(chat_id, user_id): deque([timestamps])}
@@ -30,9 +30,9 @@ FLOOD_WINDOW = 5.0
 # Duplicate tracker: {(chat_id, user_id): {"text": str, "count": int}}
 DUP_TRACKER: dict[tuple[int, int], dict] = {}
 DUP_LIMIT = 3
-MAX_TRACKER_SIZE = 2000  # Termux RAM leak prevention
+MAX_TRACKER_SIZE = 2000
 
-# Raid Shield: {chat_id: deque([join_timestamps])}
+# Raid Shield
 JOIN_TRACKER: dict[int, deque] = defaultdict(lambda: deque(maxlen=8))
 RAID_JOIN_LIMIT = 5
 RAID_WINDOW = 10.0
@@ -45,10 +45,10 @@ RAID_COOLDOWN_SECS = 300
 USER_TRUST: dict[tuple[int, int], int] = defaultdict(int)
 WATCHLIST_THRESHOLD = -6
 
-# Smart Alert Cooldown & Prompt Tracker (Low Load)
+# Smart Alert Cooldown & Prompt Tracker
 WATCHLIST_COOLDOWN: dict[tuple[int, int], float] = {}
 WATCHLIST_PROMPT_OPEN: dict[tuple[int, int], bool] = {}
-WATCHLIST_COOLDOWN_SECS = 600  # 10 min tak same user ka dubara alert nahi
+WATCHLIST_COOLDOWN_SECS = 600
 
 # Admin Cache (5 min): {chat_id: (timestamp, admin_id_set, [(uid, name), ...])}
 ADMIN_CACHE: dict[int, tuple[float, set[int], list[tuple[int, str]]]] = {}
@@ -82,7 +82,6 @@ KW_PATTERN: re.Pattern | None = None
 
 
 def compile_kw_pattern(keywords: list[str]) -> re.Pattern | None:
-    """Saare spam keywords ko ek single fast regex mein compile karta hai."""
     if not keywords:
         return None
     escaped = [re.escape(k) for k in keywords if k]
@@ -92,7 +91,6 @@ def compile_kw_pattern(keywords: list[str]) -> re.Pattern | None:
 
 
 def normalize_text(text: str) -> str:
-    """Fancy Unicode fonts (e.g. 𝐟𝐫𝐞𝐞) ko normal ASCII lowercase mein badalta hai."""
     normalized = unicodedata.normalize("NFKD", text)
     return normalized.encode("ascii", "ignore").decode("ascii").lower()
 
@@ -118,6 +116,7 @@ def save_new_spam_phrase(phrase: str) -> bool:
             f.write(f"\n{phrase}")
         SCAM_KEYWORDS.append(phrase)
         KW_PATTERN = compile_kw_pattern(SCAM_KEYWORDS)
+        asyncio.create_task(repo.save_mongo_keyword(phrase))
         return True
     except OSError:
         return False
@@ -161,8 +160,50 @@ def is_emoji_bomb(text: str) -> bool:
     return len(EMOJI_PATTERN.findall(text)) >= 10
 
 
+async def load_db_cache():
+    """Bot startup par PostgreSQL + MongoDB se sara data ek baar RAM cache mein load karta hai."""
+    global SCAM_KEYWORDS, KW_PATTERN
+    now = time.time()
+
+    try:
+        groups = await repo.fetch_all_groups()
+        for row in groups:
+            cid = row["chat_id"]
+            ANTISPAM_ENABLED[cid] = row["antispam_enabled"]
+            if row["whitelist"]:
+                WHITELIST[cid] = set(row["whitelist"])
+            if row["raid_lock_until"] and row["raid_lock_until"] > now:
+                RAID_LOCK_UNTIL[cid] = row["raid_lock_until"]
+            if row["raid_cooldown_until"] and row["raid_cooldown_until"] > now:
+                RAID_COOLDOWN_UNTIL[cid] = row["raid_cooldown_until"]
+
+        trust_rows = await repo.fetch_all_trust()
+        for row in trust_rows:
+            key = (row["chat_id"], row["user_id"])
+            USER_TRUST[key] = row["trust_score"]
+            if row["watchlist_cooldown_until"] and row["watchlist_cooldown_until"] > now:
+                WATCHLIST_COOLDOWN[key] = row["watchlist_cooldown_until"]
+
+        # Local + MongoDB keywords merge
+        local_kws = set(load_spam_keywords())
+        mongo_kws = set(await repo.fetch_mongo_keywords())
+        SCAM_KEYWORDS = sorted(local_kws | mongo_kws)
+        KW_PATTERN = compile_kw_pattern(SCAM_KEYWORDS)
+
+        patterns = await repo.fetch_learned_patterns(100)
+        for p in reversed(patterns):
+            LEARNED_SPAM_SETS.append(p)
+
+        print(
+            f"✦ AntiSpam Cache Loaded: {len(groups)} groups, "
+            f"{len(trust_rows)} trust records, {len(SCAM_KEYWORDS)} keywords, "
+            f"{len(LEARNED_SPAM_SETS)} learned patterns."
+        )
+    except Exception as e:
+        print(f"⚠️ AntiSpam DB Cache load skipped (using RAM): {e}")
+
+
 async def get_cached_admins(chat) -> tuple[set[int], list[tuple[int, str]]]:
-    """5 min cache se admin ID set (O(1) lookup) aur mention list fetch karta hai."""
     now = time.monotonic()
     cached = ADMIN_CACHE.get(chat.id)
     if cached and (now - cached[0]) < ADMIN_CACHE_TTL:
@@ -182,7 +223,6 @@ async def get_cached_admins(chat) -> tuple[set[int], list[tuple[int, str]]]:
 
 
 async def get_cached_admin_mentions(chat) -> str:
-    """5 min cache se owner + admins ka clean mention string banata hai."""
     _, admins = await get_cached_admins(chat)
     if not admins:
         return "Admins"
@@ -190,9 +230,8 @@ async def get_cached_admin_mentions(chat) -> str:
 
 
 async def notify_admins_watchlist(chat, user, trigger: str):
-    """Watchlist user dikhne par Owner/Admin ko tag karke Mute/Ignore poochta hai."""
     key = (chat.id, user.id)
-    now = time.monotonic()
+    now = time.time()
 
     if now < WATCHLIST_COOLDOWN.get(key, 0) or WATCHLIST_PROMPT_OPEN.get(key, False):
         return
@@ -221,8 +260,9 @@ async def notify_admins_watchlist(chat, user, trigger: str):
 
 
 async def apply_penalty(chat, user, msg, key, penalty: int, reason: str):
-    """Sirf message delete + Trust Score kam. Auto-mute/ban nahi — Admin se poochega."""
     USER_TRUST[key] -= penalty
+    asyncio.create_task(repo.save_user_trust(key[0], key[1], USER_TRUST[key]))
+
     try:
         await msg.delete()
     except TelegramError:
@@ -239,7 +279,6 @@ async def apply_penalty(chat, user, msg, key, penalty: int, reason: str):
             pass
 
 
-# Startup par load & compile
 SCAM_KEYWORDS = load_spam_keywords()
 KW_PATTERN = compile_kw_pattern(SCAM_KEYWORDS)
 
@@ -249,22 +288,19 @@ def is_enabled(chat_id: int) -> bool:
 
 
 async def raid_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """New joins: 1) Watchlist user check, 2) Raid Shield check."""
     msg = update.effective_message
     chat = update.effective_chat
     if not msg or not chat or not msg.new_chat_members or not is_enabled(chat.id):
         return
 
-    now = time.monotonic()
+    now = time.time()
 
-    # 1. Check agar koi Watchlist user dubara join hua ho
     for member in msg.new_chat_members:
         if member.is_bot:
             continue
         if USER_TRUST.get((chat.id, member.id), 0) <= WATCHLIST_THRESHOLD:
             await notify_admins_watchlist(chat, member, "Watchlist user rejoined group")
 
-    # 2. Raid Shield check (cooldown ya active lock mein skip)
     if (
         now < RAID_COOLDOWN_UNTIL.get(chat.id, 0)
         or now < RAID_LOCK_UNTIL.get(chat.id, 0)
@@ -311,11 +347,12 @@ async def raid_permission_callback(update: Update, context: ContextTypes.DEFAULT
 
     await query.answer()
     RAID_PROMPT_OPEN[chat.id] = False
-    now = time.monotonic()
+    now = time.time()
 
     if query.data.startswith("raid_yes_"):
         RAID_LOCK_UNTIL[chat.id] = now + 300
         RAID_COOLDOWN_UNTIL[chat.id] = 0
+        asyncio.create_task(repo.save_raid_state(chat.id, RAID_LOCK_UNTIL[chat.id], 0))
         await query.edit_message_text(
             f"🛡 *Raid Shield ON* ({user.first_name} ne approve kiya).\n"
             "Group agle *5 minute* ke liye locked hai (sirf admins message kar sakte hain).\n"
@@ -326,6 +363,7 @@ async def raid_permission_callback(update: Update, context: ContextTypes.DEFAULT
         RAID_LOCK_UNTIL[chat.id] = 0
         RAID_COOLDOWN_UNTIL[chat.id] = now + RAID_COOLDOWN_SECS
         JOIN_TRACKER[chat.id].clear()
+        asyncio.create_task(repo.save_raid_state(chat.id, 0, RAID_COOLDOWN_UNTIL[chat.id]))
         await query.edit_message_text(
             f"Ignored by *{user.first_name}*.\n"
             "Load kam rakhne ke liye agle *5 minute* tak join-scanning band rahegi.",
@@ -334,7 +372,6 @@ async def raid_permission_callback(update: Update, context: ContextTypes.DEFAULT
 
 
 async def watchlist_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Admin/Owner ka Mute ya Ignore decision handle karta hai."""
     query = update.callback_query
     admin_user = query.from_user
     chat = query.message.chat
@@ -355,7 +392,9 @@ async def watchlist_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
     key = (chat.id, target_id)
 
     WATCHLIST_PROMPT_OPEN[key] = False
-    WATCHLIST_COOLDOWN[key] = time.monotonic() + WATCHLIST_COOLDOWN_SECS
+    cooldown_until = time.time() + WATCHLIST_COOLDOWN_SECS
+    WATCHLIST_COOLDOWN[key] = cooldown_until
+    asyncio.create_task(repo.save_user_trust(chat.id, target_id, USER_TRUST[key], cooldown_until))
 
     if action == "mute":
         try:
@@ -385,7 +424,7 @@ async def antispam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
 
     if not context.args:
-        now = time.monotonic()
+        now = time.time()
         status = "ON" if is_enabled(chat_id) else "OFF"
         if now < RAID_LOCK_UNTIL.get(chat_id, 0):
             raid_active = "LOCKED 🚨"
@@ -395,7 +434,7 @@ async def antispam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             raid_active = "Standby"
 
         await update.message.reply_text(
-            f"🛡 *Anti-Spam (Self-Learning Layer 1.5):* `{status}`\n"
+            f"🛡 *Anti-Spam (Phase 2 — DB Synced):* `{status}`\n"
             f"• *Raid Shield:* `{raid_active}`\n"
             f"• *Keywords Loaded:* `{len(SCAM_KEYWORDS)}`\n"
             f"• *Learned Patterns:* `{len(LEARNED_SPAM_SETS)}`\n"
@@ -408,18 +447,23 @@ async def antispam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     arg = context.args[0].lower()
     if arg == "on":
         ANTISPAM_ENABLED[chat_id] = True
-        await update.message.reply_text("🛡 Anti-Spam *ON* kar diya gaya.", parse_mode="Markdown")
+        asyncio.create_task(repo.save_group_setting(chat_id, True))
+        await update.message.reply_text("🛡 Anti-Spam *ON* (DB mein saved).", parse_mode="Markdown")
     elif arg == "off":
         ANTISPAM_ENABLED[chat_id] = False
-        await update.message.reply_text("Anti-Spam *OFF* kar diya gaya.", parse_mode="Markdown")
+        asyncio.create_task(repo.save_group_setting(chat_id, False))
+        await update.message.reply_text("Anti-Spam *OFF* (DB mein saved).", parse_mode="Markdown")
     elif arg == "unlock":
         RAID_LOCK_UNTIL[chat_id] = 0
+        asyncio.create_task(repo.save_raid_state(chat_id, 0, RAID_COOLDOWN_UNTIL.get(chat_id, 0)))
         await update.message.reply_text("Raid Shield *unlock* kar diya gaya.", parse_mode="Markdown")
     elif arg == "reload":
-        SCAM_KEYWORDS = load_spam_keywords()
+        local_kws = set(load_spam_keywords())
+        mongo_kws = set(await repo.fetch_mongo_keywords())
+        SCAM_KEYWORDS = sorted(local_kws | mongo_kws)
         KW_PATTERN = compile_kw_pattern(SCAM_KEYWORDS)
         await update.message.reply_text(
-            f"🔄 `spam_words.txt` reload & re-compiled (`{len(SCAM_KEYWORDS)}` words).",
+            f"🔄 Keywords reloaded from Local + MongoDB (`{len(SCAM_KEYWORDS)}` words).",
             parse_mode="Markdown",
         )
     else:
@@ -431,8 +475,9 @@ async def antispam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def allow_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await is_admin(update):
         return
+    chat_id = update.effective_chat.id
     if not context.args:
-        wl = WHITELIST[update.effective_chat.id]
+        wl = WHITELIST[chat_id]
         text = ", ".join(f"`{w}`" for w in sorted(wl)) if wl else "Khali hai"
         await update.message.reply_text(
             f"Whitelist: {text}\nAdd karne ke liye: `/allow youtube.com`",
@@ -441,9 +486,10 @@ async def allow_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     item = " ".join(context.args).strip().lower()
-    WHITELIST[update.effective_chat.id].add(item)
+    WHITELIST[chat_id].add(item)
+    asyncio.create_task(repo.save_whitelist(chat_id, sorted(WHITELIST[chat_id])))
     await update.message.reply_text(
-        f"`{item}` ko whitelist mein add kar diya gaya.", parse_mode="Markdown"
+        f"`{item}` ko whitelist mein add kar diya gaya (DB synced).", parse_mode="Markdown"
     )
 
 
@@ -463,20 +509,23 @@ async def reportspam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     words = extract_words(text[:500])
     if words:
         LEARNED_SPAM_SETS.append(words)
+        asyncio.create_task(repo.save_learned_pattern(words))
 
     clean = normalize_text(text[:500])
     phrase = clean[:60].strip() if len(clean) <= 60 else " ".join(sorted(words)[:4])
     saved = save_new_spam_phrase(phrase)
 
     if target_user:
-        USER_TRUST[(chat_id, target_user.id)] -= 5
+        key = (chat_id, target_user.id)
+        USER_TRUST[key] -= 5
+        asyncio.create_task(repo.save_user_trust(chat_id, target_user.id, USER_TRUST[key]))
 
     try:
         await target_msg.delete()
     except TelegramError:
         pass
 
-    status = "aur `spam_words.txt` mein save kar liya!" if saved else "(pattern memory mein update ho gaya!)"
+    status = "aur MongoDB + `spam_words.txt` mein save kar liya!" if saved else "(pattern MongoDB mein update ho gaya!)"
     await update.message.reply_text(
         f"🧠 *Learned New Spam!* Message delete kar diya {status}",
         parse_mode="Markdown",
@@ -514,14 +563,12 @@ async def spam_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_enabled(chat.id):
         return
 
-    # O(1) cached admin check — har message par Telegram API call nahi hogi
     admin_ids, _ = await get_cached_admins(chat)
     if user.id in admin_ids:
         return
 
-    now = time.monotonic()
+    now = time.time()
 
-    # 0. Raid Shield active check -> non-admins ke messages delete
     if now < RAID_LOCK_UNTIL.get(chat.id, 0):
         try:
             await msg.delete()
@@ -532,59 +579,6 @@ async def spam_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = (msg.text or msg.caption or "").strip()
     key = (chat.id, user.id)
 
-    # Termux RAM leak prevention
     if len(FLOOD_TRACKER) > MAX_TRACKER_SIZE:
         FLOOD_TRACKER.clear()
-    if len(DUP_TRACKER) > MAX_TRACKER_SIZE:
-        DUP_TRACKER.clear()
-
-    # 1. Flood Check
-    history = FLOOD_TRACKER[key]
-    history.append(now)
-    if len(history) >= FLOOD_LIMIT and (now - history[0]) <= FLOOD_WINDOW:
-        history.clear()
-        await apply_penalty(chat, user, msg, key, 3, "flooding")
-        return
-
-    if not text:
-        return
-
-    # Sirf first 500 chars scan (CPU fast rakhne ke liye)
-    sample_text = text[:500]
-    clean_text = normalize_text(sample_text)
-    compact_text = re.sub(r"\s+", "", clean_text)
-
-    # Whitelisted item check
-    wl = WHITELIST.get(chat.id)
-    if wl and any(w in clean_text for w in wl):
-        USER_TRUST[key] += 1
-        return
-
-    # 2. Hidden Link / Entity Link Check
-    if has_hidden_link(msg) or LINK_PATTERN.search(clean_text) or LINK_PATTERN.search(compact_text):
-        await apply_penalty(chat, user, msg, key, 2, "unauthorized/hidden link")
-        return
-
-    # 3. Duplicate Message Check
-    dup = DUP_TRACKER.get(key)
-    if dup and dup["text"] == clean_text:
-        dup["count"] += 1
-        if dup["count"] >= DUP_LIMIT:
-            await apply_penalty(chat, user, msg, key, 2, "duplicate spam")
-            return
-    else:
-        DUP_TRACKER[key] = {"text": clean_text, "count": 1}
-
-    # 4. Caps-Lock & Emoji Bomb Check
-    if is_caps_spam(sample_text):
-        await apply_penalty(chat, user, msg, key, 1, "excessive CAPS spam")
-        return
-
-    if is_emoji_bomb(sample_text):
-        await apply_penalty(chat, user, msg, key, 1, "emoji bomb spam")
-        return
-
-    # 5. Pre-compiled Regex Scam Keywords Check
-    if KW_PATTERN and KW_PATTERN.search(clean_text):
-        LEARNED_SPAM_SETS.append(extract_words(clean_text))
-        await apply_penalty(chat, user, msg, key, 3, "suspected spam keywo
+    if len(DUP_TRACKER) > MAX_
