@@ -1,10 +1,12 @@
+import importlib
 import logging
+import pkgutil
 from telegram import Update
 from telegram.error import NetworkError, TimedOut
 from telegram.ext import Application, ContextTypes
 
 from config import BOT_TOKEN
-from vexena.modules import basic, antispam
+import vexena.modules
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -21,6 +23,23 @@ async def global_error_handler(update: object, context: ContextTypes.DEFAULT_TYP
     logger.error("Unhandled exception:", exc_info=context.error)
 
 
+def load_all_modules(app: Application):
+    """vexena/modules/ ke andar jitni bhi .py files hain, sabko auto-register karta hai."""
+    loaded = []
+    for _, module_name, is_pkg in pkgutil.iter_modules(vexena.modules.__path__):
+        if is_pkg or module_name.startswith("_"):
+            continue
+        try:
+            mod = importlib.import_module(f"vexena.modules.{module_name}")
+            if hasattr(mod, "register_handlers"):
+                mod.register_handlers(app)
+                loaded.append(module_name)
+        except Exception as e:
+            logger.error(f"Module '{module_name}' load karne mein error: {e}")
+
+    print(f"✦ Loaded modules ({len(loaded)}): {', '.join(loaded)}")
+
+
 def main():
     app = (
         Application.builder()
@@ -29,9 +48,8 @@ def main():
         .build()
     )
 
-    # Modules register karo
-    basic.register_handlers(app)
-    antispam.register_handlers(app)
+    # Saare modules (basic, antispam, moderation, fun, etc.) auto-load honge
+    load_all_modules(app)
 
     app.add_error_handler(global_error_handler)
 
