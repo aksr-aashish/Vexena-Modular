@@ -1,4 +1,3 @@
-cat << 'EOF' > vexena/db/postgres.py
 import ssl
 import asyncpg
 from config import POSTGRES_URL
@@ -80,4 +79,3 @@ async def close_postgres():
     if pg_pool:
         await pg_pool.close()
         pg_pool = None
-EOF
