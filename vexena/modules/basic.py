@@ -1,33 +1,66 @@
+import os
 import platform
+import shutil
 import time
 from datetime import timedelta
-import psutil
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
 
 BOT_START_TIME = time.time()
 
 
+def get_ram_info() -> str:
+    """Android/Termux aur Linux par /proc/meminfo se RAM read karta hai."""
+    try:
+        meminfo = {}
+        with open("/proc/meminfo", "r") as f:
+            for line in f:
+                parts = line.split(":")
+                if len(parts) == 2:
+                    meminfo[parts[0].strip()] = int(parts[1].strip().split()[0])
+        total_kb = meminfo.get("MemTotal", 0)
+        avail_kb = meminfo.get("MemAvailable", meminfo.get("MemFree", 0))
+        used_kb = total_kb - avail_kb
+        if total_kb > 0:
+            used_gb = used_kb / (1024 ** 2)
+            total_gb = total_kb / (1024 ** 2)
+            pct = (used_kb / total_kb) * 100
+            return f"{used_gb:.2f} GB / {total_gb:.2f} GB ({pct:.1f}%)"
+    except Exception:
+        pass
+    return "N/A"
+
+
 def get_system_stats() -> str:
-    """System stats (Uptime, CPU, RAM, Disk, Python) return karta hai."""
+    """System stats (Uptime, CPU Load, RAM, Disk, Python) return karta hai."""
     uptime_secs = int(time.time() - BOT_START_TIME)
     uptime_str = str(timedelta(seconds=uptime_secs))
 
-    cpu = psutil.cpu_percent(interval=0.5)
-    mem = psutil.virtual_memory()
-    disk = psutil.disk_usage("/")
+    # CPU load average (Android/Linux par safe hai)
+    try:
+        load1, _, _ = os.getloadavg()
+        cpu_str = f"Load {load1:.2f} ({os.cpu_count() or 1} cores)"
+    except Exception:
+        cpu_str = f"{os.cpu_count() or 1} cores"
 
-    ram_used = mem.used / (1024 ** 3)
-    ram_total = mem.total / (1024 ** 3)
-    disk_used = disk.used / (1024 ** 3)
-    disk_total = disk.total / (1024 ** 3)
+    # Disk usage
+    try:
+        total, used, _ = shutil.disk_usage("/")
+        disk_used = used / (1024 ** 3)
+        disk_total = total / (1024 ** 3)
+        disk_pct = (used / total) * 100 if total else 0
+        disk_str = f"{disk_used:.2f} GB / {disk_total:.2f} GB ({disk_pct:.1f}%)"
+    except Exception:
+        disk_str = "N/A"
+
+    ram_str = get_ram_info()
 
     return (
         f"✦ *Vexena System Stats*\n"
         f"• *Uptime:* `{uptime_str}`\n"
-        f"• *CPU:* `{cpu}%`\n"
-        f"• *RAM:* `{ram_used:.2f} GB / {ram_total:.2f} GB ({mem.percent}%)`\n"
-        f"• *Disk:* `{disk_used:.2f} GB / {disk_total:.2f} GB ({disk.percent}%)`\n"
+        f"• *CPU:* `{cpu_str}`\n"
+        f"• *RAM:* `{ram_str}`\n"
+        f"• *Disk:* `{disk_str}`\n"
         f"• *Python:* `{platform.python_version()}`\n"
         f"• *OS:* `{platform.system()} {platform.machine()}`"
     )
