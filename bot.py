@@ -6,6 +6,8 @@ from telegram.error import NetworkError, TimedOut
 from telegram.ext import Application, ContextTypes
 
 from config import BOT_TOKEN
+from vexena.db import init_databases, close_databases
+from vexena.modules.antispam import load_db_cache
 import vexena.modules
 
 logging.basicConfig(
@@ -13,6 +15,19 @@ logging.basicConfig(
     level=logging.INFO,
 )
 logger = logging.getLogger(__name__)
+
+
+async def post_init(app: Application):
+    """Bot start hote hi databases connect karta hai aur RAM cache load karta hai."""
+    await init_databases()
+    await load_db_cache()
+    logger.info("✦ Vexena online hai (Databases + Cache synced)!")
+
+
+async def post_shutdown(app: Application):
+    """Bot band hone par DB connections cleanly close karta hai."""
+    await close_databases()
+    logger.info("✦ Vexena shutdown complete.")
 
 
 async def global_error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
@@ -24,7 +39,7 @@ async def global_error_handler(update: object, context: ContextTypes.DEFAULT_TYP
 
 
 def load_all_modules(app: Application):
-    """vexena/modules/ ke andar jitni bhi .py files hain, sabko auto-register karta hai."""
+    """vexena/modules/ ke andar saare modules ko auto-register karta hai."""
     loaded = []
     for _, module_name, is_pkg in pkgutil.iter_modules(vexena.modules.__path__):
         if is_pkg or module_name.startswith("_"):
@@ -44,16 +59,16 @@ def main():
     app = (
         Application.builder()
         .token(BOT_TOKEN)
-        .concurrent_updates(True)  # PM aur Groups parallel chalenge (Fast PM)
+        .concurrent_updates(True)
+        .post_init(post_init)
+        .post_shutdown(post_shutdown)
         .build()
     )
 
-    # Saare modules (basic, antispam, moderation, fun, etc.) auto-load honge
     load_all_modules(app)
-
     app.add_error_handler(global_error_handler)
 
-    print("✦ Starting Vexena (Fast PM Mode)...")
+    print("✦ Starting Vexena (Phase 2 — Full DB Mode)...")
     app.run_polling(
         allowed_updates=Update.ALL_TYPES,
         drop_pending_updates=True,
