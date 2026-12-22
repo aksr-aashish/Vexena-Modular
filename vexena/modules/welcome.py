@@ -33,6 +33,23 @@ def _format_text(template: str, user, chat) -> str:
     )
 
 
+async def _check_admin(update: Update) -> bool:
+    """Admin check karta hai aur fail hone par silent rehne ke bajay reply deta hai."""
+    if update.effective_chat.type == "private":
+        await update.message.reply_text("Yeh command sirf *Groups* mein kaam karta hai.", parse_mode="Markdown")
+        return False
+
+    # Anonymous admin (sender_chat == current chat) ko bhi allow karo
+    if update.effective_message and update.effective_message.sender_chat:
+        if update.effective_message.sender_chat.id == update.effective_chat.id:
+            return True
+
+    if not await is_admin(update):
+        await update.message.reply_text("⚠️ Sirf *Group Admins* yeh command use kar sakte hain.", parse_mode="Markdown")
+        return False
+    return True
+
+
 async def load_welcome_cache():
     """Startup par PostgreSQL se saari welcome/goodbye settings RAM mein load karta hai."""
     try:
@@ -62,7 +79,7 @@ def _save_async(chat_id: int, cfg: dict):
 
 
 async def welcome_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not await is_admin(update):
+    if not await _check_admin(update):
         return
     chat_id = update.effective_chat.id
     cfg = _get_settings(chat_id)
@@ -98,7 +115,7 @@ async def welcome_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def goodbye_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not await is_admin(update):
+    if not await _check_admin(update):
         return
     chat_id = update.effective_chat.id
     cfg = _get_settings(chat_id)
@@ -125,7 +142,7 @@ async def goodbye_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def setwelcome_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not await is_admin(update):
+    if not await _check_admin(update):
         return
     chat_id = update.effective_chat.id
     text = " ".join(context.args).strip()
@@ -140,11 +157,15 @@ async def setwelcome_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     cfg["welcome_text"] = text
     cfg["welcome_enabled"] = True
     _save_async(chat_id, cfg)
-    await update.message.reply_text("✅ Custom *Welcome message* save ho gaya (DB synced)!", parse_mode="Markdown")
+    preview = _format_text(text, update.effective_user, update.effective_chat)
+    await update.message.reply_text(
+        f"✅ Custom *Welcome message* save ho gaya (DB synced)!\n\n*Preview:*\n{preview}",
+        parse_mode="Markdown",
+    )
 
 
 async def setgoodbye_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not await is_admin(update):
+    if not await _check_admin(update):
         return
     chat_id = update.effective_chat.id
     text = " ".join(context.args).strip()
@@ -159,7 +180,11 @@ async def setgoodbye_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     cfg["goodbye_text"] = text
     cfg["goodbye_enabled"] = True
     _save_async(chat_id, cfg)
-    await update.message.reply_text("✅ Custom *Goodbye message* save ho gaya (DB synced)!", parse_mode="Markdown")
+    preview = _format_text(text, update.effective_user, update.effective_chat)
+    await update.message.reply_text(
+        f"✅ Custom *Goodbye message* save ho gaya (DB synced)!\n\n*Preview:*\n{preview}",
+        parse_mode="Markdown",
+    )
 
 
 async def greet_new_members(update: Update, context: ContextTypes.DEFAULT_TYPE):
