@@ -3,7 +3,7 @@ from telegram import Update
 from telegram.error import NetworkError, TimedOut, TelegramError
 from telegram.ext import Application, ContextTypes
 from config import BOT_TOKEN
-from vexena.modules import basic, moderation, fun
+from vexena.modules import basic, moderation, fun, antispam
 
 LOG_GROUP_ID = -1005988117446
 
@@ -69,6 +69,7 @@ def main():
     basic.register_handlers(app)
     moderation.register_handlers(app)
     fun.register_handlers(app)
+    antispam.register_handlers(app)
 
     # Short error handler lagao
     app.add_error_handler(global_error_handler)
@@ -79,3 +80,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+    
