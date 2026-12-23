@@ -76,6 +76,16 @@ def normalize_dup_text(text: str) -> str:
     return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text).lower()).strip()
 
 
+def get_trust_badge(score: int) -> str:
+    if score <= WATCHLIST_THRESHOLD:
+        return "Watchlist"
+    if score < 0:
+        return "Low Trust"
+    if score >= 20:
+        return "Trusted"
+    return "Neutral"
+
+
 def load_spam_keywords() -> list[str]:
     if not os.path.exists(SPAM_FILE):
         return []
@@ -272,6 +282,7 @@ async def notify_admins_watchlist(bot, chat, user, trigger: str):
 
     WATCHLIST_PROMPT_OPEN[key] = True
     score = USER_TRUST[key]
+    badge = get_trust_badge(score)
     mentions = await get_cached_admin_mentions(chat)
     keyboard = InlineKeyboardMarkup([[
         InlineKeyboardButton("🔇 Mute (30m)", callback_data=f"wl_mute_{user.id}"),
@@ -285,9 +296,9 @@ async def notify_admins_watchlist(bot, chat, user, trigger: str):
         await chat.send_message(
             f"⚠️ <b>Potential Spammer Alert</b>\n"
             f"• <b>User:</b> {escape(user.first_name or 'User')} (<code>{user.id}</code>)\n"
-            f"• <b>Trust Score:</b> <code>{score}</code> (Watchlist)\n"
+            f"• <b>Trust Score:</b> <code>{score}</code> ({badge})\n"
             f"• <b>Trigger:</b> {escape(trigger)}\n\n"
-            f"{mentions} — Ise mute karna hai ya ignore?",
+            f"{mentions} — Ise 30 min ke liye mute karna hai ya ignore?",
             parse_mode="HTML",
             reply_markup=keyboard,
         )
@@ -324,7 +335,9 @@ async def apply_penalty(bot, chat, user, msg, key, penalty: int, reason: str):
     else:
         try:
             await chat.send_message(
-                f"🛡 {user.first_name or 'User'}, {reason} — message delete kar diya gaya."
+                f"🛡 {escape(user.first_name or 'User')}, {escape(reason)} — message delete kar diya gaya "
+                f"(Trust: <code>{score}</code>).",
+                parse_mode="HTML",
             )
         except TelegramError:
             pass
