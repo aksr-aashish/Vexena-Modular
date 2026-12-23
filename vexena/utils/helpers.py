@@ -1,7 +1,31 @@
 import asyncio
+import re
 from telegram import Update, User, ChatPermissions
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
+
+ANON_ADMIN_ID = 1087968824
+CHANNEL_BOT_ID = 136817688
+TELEGRAM_SERVICE_ID = 777000
+
+_DURATION_RE = re.compile(r"^([1-9][0-9]*)([mhd]?)$", re.IGNORECASE)
+
+
+def parse_duration(raw: str) -> int | None:
+    """'30', '30m', '2h', '1d' ko minutes mein convert karta hai."""
+    match = _DURATION_RE.match(raw.strip())
+    if not match:
+        return None
+    val = int(match.group(1))
+    unit = match.group(2).lower()
+    mult = {"": 1, "m": 1, "h": 60, "d": 1440}[unit]
+    return val * mult
+
+
+def is_anon_admin_message(update: Update) -> bool:
+    chat = update.effective_chat
+    msg = update.effective_message
+    return bool(chat and msg and msg.sender_chat and msg.sender_chat.id == chat.id)
 
 
 async def is_admin(update: Update) -> bool:
@@ -38,7 +62,7 @@ async def is_group_admin(update: Update) -> bool:
             )
         return False
 
-    if msg and msg.sender_chat and msg.sender_chat.id == chat.id:
+    if is_anon_admin_message(update):
         return True
 
     if not await is_admin(update):
@@ -57,9 +81,7 @@ async def can_target(
     target: User | int,
     from_reply: bool = False,
 ) -> bool:
-    """Check karta hai ki target bot, khud user, group, channel/anon admin, ya koi admin na ho.
-    User object aur raw User ID (int) dono support karta hai.
-    """
+    """Check karta hai ki target bot, khud user, group, channel/anon admin, ya koi admin na ho."""
     chat = update.effective_chat
     msg = update.effective_message
     if not chat or not msg:
@@ -75,8 +97,8 @@ async def can_target(
         await msg.reply_text("😄 Main khud par action nahi le sakta!")
         return False
 
-    if target_id == chat.id:
-        await msg.reply_text("⚠️ Group ya Anonymous Admin par action nahi liya ja sakta.")
+    if target_id in (chat.id, ANON_ADMIN_ID, TELEGRAM_SERVICE_ID):
+        await msg.reply_text("⚠️ Group, Anonymous Admin ya Telegram system par action nahi liya ja sakta.")
         return False
 
     if update.effective_user and target_id == update.effective_user.id:
@@ -111,7 +133,7 @@ def full_permissions() -> ChatPermissions:
 
 
 async def auto_delete(msg, delay: float = 3.0):
-    """Kisi bhi status message ko delay ke baad quietly delete karta hai."""
+    """Status message ko delay ke baad quietly delete karta hai."""
     await asyncio.sleep(delay)
     try:
         await msg.delete()
