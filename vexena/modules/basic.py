@@ -62,6 +62,7 @@ def get_help_keyboard():
         ],
         [
             InlineKeyboardButton("🛡 Anti-Spam", callback_data="help_as_menu"),
+            InlineKeyboardButton("👋 Welcome", callback_data="help_welcome"),
         ],
         [
             InlineKeyboardButton("Close", callback_data="help_close"),
@@ -255,6 +256,19 @@ async def help_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text(
             text, parse_mode="Markdown", reply_markup=get_help_keyboard()
         )
+    elif query.data == "help_welcome":
+        text = (
+            "👋 *Welcome & Goodbye (Admins)*\n"
+            "• `/welcome` — Current settings dekho\n"
+            "• `/welcome on` | `off` — Welcome ON/OFF karo\n"
+            "• `/goodbye on` | `off` — Goodbye ON/OFF karo\n"
+            "• `/setwelcome <text>` — Custom welcome set karo (ya reply karke)\n"
+            "• `/setgoodbye <text>` — Custom goodbye set karo (ya reply karke)\n\n"
+            "*Placeholders:* `{name}`, `{mention}`, `{chat}`"
+        )
+        await query.edit_message_text(
+            text, parse_mode="Markdown", reply_markup=get_help_keyboard()
+        )
     elif query.data == "help_as_menu":
         text = (
             "🛡 *Anti-Spam Module*\n\n"
@@ -284,6 +298,44 @@ async def help_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "⚙️ *Anti-Spam Kya Kar Sakta Hai*\n\n"
             "• *Flood Guard:* 5s mein 5+ messages delete karta hai\n"
             "• *Duplicate Filter:* 3x same message delete karta hai\n"
+            "• *Link Blocker:* Normal + hidden links block karta hai\n"
+            "• *Caps & Emoji Shield:* 75%+ CAPS aur 10+ emoji bombs rokta hai\n"
+            "• *Scam Keywords:* `spam_words.txt` + MongoDB regex filter\n"
+            "• *Self-Learning:* `/reportspam` se seekhe patterns (60%+ match) rokta hai\n"
+            "• *Raid Shield:* 10s mein 5+ joins par admin alert (5m lock)\n"
+            "• *Trust & Watchlist:* Score `-6` hone par admin Mute/Ignore alert\n"
+            "• *DB Sync:* Restart ke baad bhi settings aur trust safe rehta hai"
+        )
+        await query.edit_message_text(
+            text, parse_mode="Markdown", reply_markup=get_back_to_as_keyboard()
+        )
+    elif query.data == "help_as_lim":
+        text = (
+            "ℹ️ *Anti-Spam Ki Limits (Kya Nahi Karta)*\n\n"
+            "• Group *Admins/Owner* par action nahi leta\n"
+            "• Photo/Video ke *andar likha text (OCR)* nahi padhta (sirf caption)\n"
+            "• Voice/Audio ka content scan nahi karta\n"
+            "• Auto *permanent ban* nahi karta (sirf delete + 30m mute alert)\n"
+            "• Sirf *Groups* mein kaam karta hai, DM mein nahi"
+        )
+        await query.edit_message_text(
+            text, parse_mode="Markdown", reply_markup=get_back_to_as_keyboard()
+        )
+    elif query.data == "help_close":
+        await query.message.delete()
+
+
+def register_handlers(app: Application):
+    app.add_handler(CommandHandler("start", start_cmd))
+    app.add_handler(CommandHandler("remind", remind_cmd))
+    app.add_handler(CommandHandler("poll", poll_cmd))
+    app.add_handler(CommandHandler("admins", admins_cmd))
+    app.add_handler(CommandHandler("id", id_cmd))
+    app.add_handler(CommandHandler("info", info_cmd))
+    app.add_handler(CommandHandler("stats", stats_cmd))
+    app.add_handler(CommandHandler("help", help_cmd))
+    app.add_handler(CallbackQueryHandler(help_callback, pattern="^help_"))
+           "• *Duplicate Filter:* 3x same message delete karta hai\n"
             "• *Link Blocker:* Normal + hidden links block karta hai\n"
             "• *Caps & Emoji Shield:* 75%+ CAPS aur 10+ emoji bombs rokta hai\n"
             "• *Scam Keywords:* `spam_words.txt` + MongoDB regex filter\n"
