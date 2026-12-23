@@ -1,4 +1,6 @@
 import time
+from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
 from vexena.db import mongo as mongo_mod
 
 
@@ -104,3 +106,57 @@ async def fetch_recent_logs(
         .limit(limit)
     )
     return [doc async for doc in cursor]
+
+
+async def is_message_reported(chat_id: int, message_id: int) -> bool:
+    if mongo_mod.mongo_db is None:
+        return False
+    doc = await mongo_mod.mongo_db.pending_spam_reports.find_one(
+        {"chat_id": chat_id, "message_id": message_id},
+        {"_id": 1},
+    )
+    return doc is not None
+
+
+async def create_spam_report(doc: dict) -> str:
+    """Returns 'ok', 'duplicate', or 'no_db'."""
+    if mongo_mod.mongo_db is None:
+        return "no_db"
+    try:
+        await mongo_mod.mongo_db.pending_spam_reports.insert_one(doc)
+        return "ok"
+    except DuplicateKeyError:
+        return "duplicate"
+
+
+async def get_spam_report(report_id: str) -> dict | None:
+    if mongo_mod.mongo_db is None:
+        return None
+    return await mongo_mod.mongo_db.pending_spam_reports.find_one(
+        {"report_id": report_id},
+        {"_id": 0},
+    )
+
+
+async def resolve_spam_report(
+    report_id: str,
+    status: str,
+    decided_by: int,
+    final_phrase: str = "",
+) -> dict | None:
+    """Atomic status update pending -> approved/denied (double click safe)."""
+    if mongo_mod.mongo_db is None:
+        return None
+    return await mongo_mod.mongo_db.pending_spam_reports.find_one_and_update(
+        {"report_id": report_id, "status": "pending"},
+        {
+            "$set": {
+                "status": status,
+                "decided_by": decided_by,
+                "decided_at": time.time(),
+                "final_phrase": final_phrase,
+            }
+        },
+        projection={"_id": 0},
+        return_document=ReturnDocument.AFTER,
+    )
