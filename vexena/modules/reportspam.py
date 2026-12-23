@@ -186,7 +186,10 @@ async def reportspam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     status_msg = await msg.reply_text("🔎 Report AI review aur Owner Log Group mein bhej raha hoon...")
 
     ai = await ai_review.review_spam_with_gemini(text)
-    phrase = ai["phrase"]
+    phrase = (ai.get("phrase") or "").strip().lower()
+    if not phrase and ai.get("verdict") != "Normal Chat":
+        compact = " ".join(text.lower().split())[:32].strip()
+        phrase = compact if len(compact) >= 3 else ""
     ai_source = "Gemini AI" if ai["source"] == "gemini" else "Local Fallback"
 
     try:
