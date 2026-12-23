@@ -34,6 +34,8 @@ RAID_PROMPT_OPEN: dict[int, bool] = {}
 
 # Self-Learning: User Trust & Smart Alert Cooldown
 USER_TRUST: dict[tuple[int, int], int] = defaultdict(int)
+TRUST_DIRTY_COUNT: dict[tuple[int, int], int] = defaultdict(int)
+TRUST_SYNC_EVERY = 5
 WATCHLIST_THRESHOLD = -6
 WATCHLIST_COOLDOWN: dict[tuple[int, int], float] = {}
 WATCHLIST_PROMPT_OPEN: dict[tuple[int, int], bool] = {}
@@ -86,6 +88,37 @@ def get_trust_badge(score: int) -> str:
     return "Neutral"
 
 
+def clear_trust_dirty(key: tuple[int, int]):
+    TRUST_DIRTY_COUNT.pop(key, None)
+
+
+def increment_trust(chat_id: int, user_id: int, amount: int = 1) -> int:
+    """Clean chat +1 badhata hai aur har TRUST_SYNC_EVERY (5) points par PostgreSQL mein sync karta hai."""
+    key = (chat_id, user_id)
+    USER_TRUST[key] += amount
+    score = USER_TRUST[key]
+    TRUST_DIRTY_COUNT[key] += amount
+    if TRUST_DIRTY_COUNT[key] >= TRUST_SYNC_EVERY:
+        TRUST_DIRTY_COUNT.pop(key, None)
+        asyncio.create_task(repo.save_user_trust(chat_id, user_id, score))
+    return score
+
+
+async def flush_dirty_trust():
+    """Graceful shutdown par RAM mein bache hue unsynced trust scores DB mein save karta hai."""
+    pending = list(TRUST_DIRTY_COUNT.keys())
+    TRUST_DIRTY_COUNT.clear()
+    saved = 0
+    for key in pending:
+        try:
+            await repo.save_user_trust(key[0], key[1], USER_TRUST[key])
+            saved += 1
+        except Exception:
+            pass
+    if saved:
+        print(f"✦ Flushed {saved} pending trust scores to DB.")
+
+
 def load_spam_keywords() -> list[str]:
     if not os.path.exists(SPAM_FILE):
         return []
@@ -101,6 +134,7 @@ def save_new_spam_phrase(phrase: str) -> bool:
         return False
 
     SCAM_KEYWORDS.append(phrase)
+    SCAM_KEYWORDS.sort()
     KW_PATTERN = compile_kw_pattern(SCAM_KEYWORDS)
     asyncio.create_task(repo.save_mongo_keyword(phrase))
 
@@ -110,6 +144,41 @@ def save_new_spam_phrase(phrase: str) -> bool:
     except OSError:
         pass
     return True
+
+
+async def remove_spam_phrase(phrase: str) -> tuple[bool, bool, bool]:
+    """RAM, spam_words.txt aur MongoDB se keyword hatata hai: (ram_removed, file_removed, mongo_removed)."""
+    global SCAM_KEYWORDS, KW_PATTERN
+    target = phrase.strip().lower()
+    if not target:
+        return False, False, False
+
+    before_len = len(SCAM_KEYWORDS)
+    SCAM_KEYWORDS = [k for k in SCAM_KEYWORDS if k != target]
+    ram_removed = len(SCAM_KEYWORDS) < before_len
+    if ram_removed:
+        KW_PATTERN = compile_kw_pattern(SCAM_KEYWORDS)
+
+    file_removed = False
+    if os.path.exists(SPAM_FILE):
+        try:
+            with open(SPAM_FILE, "r", encoding="utf-8") as f:
+                lines = f.read().splitlines()
+            kept = []
+            for raw in lines:
+                stripped = raw.strip()
+                if stripped and not stripped.startswith("#") and stripped.lower() == target:
+                    file_removed = True
+                    continue
+                kept.append(raw)
+            if file_removed:
+                with open(SPAM_FILE, "w", encoding="utf-8") as f:
+                    f.write("\n".join(kept) + ("\n" if kept else ""))
+        except OSError:
+            pass
+
+    mongo_removed = await repo.delete_mongo_keyword(target)
+    return ram_removed, file_removed, mongo_removed
 
 
 def extract_words(text: str) -> set[str]:
@@ -259,7 +328,6 @@ async def get_cached_admins(chat) -> tuple[set[int], list[tuple[int, str]]]:
         return cached[1], cached[2]
     try:
         raw_admins = await chat.get_administrators()
-        # Admin bots ko admin_ids mein rakho taaki AntiSpam unke messages delete na kare
         admin_ids = {m.user.id for m in raw_admins}
         admins_list = [(m.user.id, m.user.first_name or "Admin") for m in raw_admins if not m.user.is_bot]
         ADMIN_CACHE[chat.id] = (now, admin_ids, admins_list)
@@ -321,6 +389,7 @@ async def delete_channel_spam(bot, chat, msg, reason: str):
 async def apply_penalty(bot, chat, user, msg, key, penalty: int, reason: str):
     USER_TRUST[key] -= penalty
     score = USER_TRUST[key]
+    clear_trust_dirty(key)
     asyncio.create_task(repo.save_user_trust(key[0], key[1], score))
     asyncio.create_task(repo.log_action(chat.id, 0, user.id, "antispam", f"{reason} (trust: {score})"))
     asyncio.create_task(send_log(bot, chat, SYSTEM_ACTOR, "antispam", user, f"{reason} (Trust: {score})"))
