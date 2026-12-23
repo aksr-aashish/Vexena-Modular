@@ -64,6 +64,34 @@ async def connect_postgres():
             );
         """)
         await conn.execute("""
+            CREATE TABLE IF NOT EXISTS global_user_trust (
+                user_id BIGINT PRIMARY KEY,
+                trust_score INTEGER DEFAULT 0,
+                last_recovery_at DOUBLE PRECISION DEFAULT 0,
+                recovery_paused_until DOUBLE PRECISION DEFAULT 0,
+                updated_at TIMESTAMPTZ DEFAULT NOW()
+            );
+        """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS group_trust_overrides (
+                chat_id BIGINT NOT NULL,
+                user_id BIGINT NOT NULL,
+                override_score INTEGER NOT NULL,
+                expires_at DOUBLE PRECISION NOT NULL,
+                set_by BIGINT DEFAULT 0,
+                PRIMARY KEY (chat_id, user_id)
+            );
+        """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS trust_penalty_daily (
+                chat_id BIGINT NOT NULL,
+                user_id BIGINT NOT NULL,
+                penalty_date TEXT NOT NULL,
+                used_penalty INTEGER DEFAULT 0,
+                PRIMARY KEY (chat_id, user_id, penalty_date)
+            );
+        """)
+        await conn.execute("""
             CREATE TABLE IF NOT EXISTS afk_users (
                 user_id BIGINT PRIMARY KEY,
                 name TEXT NOT NULL,
