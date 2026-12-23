@@ -3,7 +3,7 @@
 BOT_OWNER_ID =  (9255298995)                 # Apna Telegram User ID (int)
 BOT_MOD_IDS = []                    # Extra bot mod User IDs, e.g. [123456789]
 OWNER_LOG_GROUP_ID =  (-1005707044086 )           # Private Owner/Mod review group ID (-100xxxxxxxxxx)
-GEMINI_API_KEY = "AQ.Ab8RN6IF6_Vn3EFq_sBYN4vt5rC0PYoE6CaHCMNRvoot3FYDNw"                 # Google AI Studio se API key
+GEMINI_API_KEY = "AQ.Ab8RN6KxXxIhmzmslEX6U11HpSzzs6pumek7ZXbRv-GSFI7ygA"                 # Google AI Studio se API key
 GEMINI_MODEL = "gemini-2.5-flash"   # AI Studio mein jo active Flash model ID ho woh rakh sakte ho
 
 
