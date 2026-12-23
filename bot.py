@@ -7,6 +7,7 @@ from telegram.ext import Application, ContextTypes
 
 from config import BOT_TOKEN
 from vexena.db import init_databases, close_databases
+from vexena.antispam.core import flush_dirty_trust
 from vexena.modules.antispam import load_db_cache
 from vexena.modules.afk import load_afk_cache
 from vexena.modules.welcome import load_welcome_cache
@@ -14,6 +15,7 @@ from vexena.modules.notes import load_notes_filters_cache
 from vexena.modules.locks import load_rules_locks_cache
 from vexena.modules.logs import load_logs_cache
 from vexena.modules.blacklist import load_blacklist_cache
+from vexena.modules.approved import load_approved_cache
 from vexena.modules.basic import load_pending_reminders
 import vexena.modules
 
@@ -38,11 +40,13 @@ async def post_init(app: Application):
     await load_rules_locks_cache()
     await load_logs_cache()
     await load_blacklist_cache()
+    await load_approved_cache()
     await load_pending_reminders(app)
     logger.info("✦ Vexena online (Databases + Cache + Reminders synced)")
 
 
 async def post_shutdown(app: Application):
+    await flush_dirty_trust()
     await close_databases()
     logger.info("✦ Vexena shutdown complete")
 
@@ -72,7 +76,7 @@ def load_all_modules(app: Application):
 
 def main():
     if not BOT_TOKEN:
-        raise ValueError("BOT_TOKEN .env file mein set nahi hai!")
+        raise ValueError("BOT_TOKEN config.py / .env mein set nahi hai!")
 
     app = (
         Application.builder()
