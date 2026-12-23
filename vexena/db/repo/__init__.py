@@ -2,6 +2,7 @@ from .groups import (
     ensure_welcome_columns,
     ensure_rules_locks_columns,
     ensure_logs_blacklist_columns,
+    ensure_approved_column,
     fetch_all_groups,
     fetch_all_welcomes,
     save_welcome_settings,
@@ -12,6 +13,8 @@ from .groups import (
     save_log_channel,
     fetch_all_blacklists,
     save_blacklist,
+    fetch_all_approved,
+    save_approved_users,
     save_group_setting,
     save_whitelist,
     save_raid_state,
@@ -23,6 +26,7 @@ from .users import (
     upsert_user,
     get_user_id_by_username,
     get_user_by_id,
+    get_users_by_ids,
 )
 from .warns import (
     get_warns,
@@ -47,15 +51,19 @@ from .notes import (
 from .mongo import (
     fetch_mongo_keywords,
     save_mongo_keyword,
+    delete_mongo_keyword,
     fetch_learned_patterns,
     save_learned_pattern,
     log_action,
+    fetch_user_history,
+    fetch_recent_logs,
 )
 
 __all__ = [
     "ensure_welcome_columns",
     "ensure_rules_locks_columns",
     "ensure_logs_blacklist_columns",
+    "ensure_approved_column",
     "fetch_all_groups",
     "fetch_all_welcomes",
     "save_welcome_settings",
@@ -66,6 +74,8 @@ __all__ = [
     "save_log_channel",
     "fetch_all_blacklists",
     "save_blacklist",
+    "fetch_all_approved",
+    "save_approved_users",
     "save_group_setting",
     "save_whitelist",
     "save_raid_state",
@@ -75,6 +85,7 @@ __all__ = [
     "upsert_user",
     "get_user_id_by_username",
     "get_user_by_id",
+    "get_users_by_ids",
     "get_warns",
     "add_warn",
     "reset_warns",
@@ -93,7 +104,10 @@ __all__ = [
     "delete_filter",
     "fetch_mongo_keywords",
     "save_mongo_keyword",
+    "delete_mongo_keyword",
     "fetch_learned_patterns",
     "save_learned_pattern",
     "log_action",
+    "fetch_user_history",
+    "fetch_recent_logs",
 ]
