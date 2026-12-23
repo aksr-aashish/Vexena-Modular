@@ -139,7 +139,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if bot_username:
                 kb.append([InlineKeyboardButton(
                     "➕ Add Me to Your Group",
-                    url=f"[https://t.me/](https://t.me/){bot_username}?startgroup=true&admin={ADMIN_PERMS}",
+                    url=f"https://t.me/{bot_username}?startgroup=true&admin={ADMIN_PERMS}",
                 )])
             kb.append([
                 InlineKeyboardButton("📚 Help Menu", callback_data="help_main"),
@@ -228,7 +228,7 @@ async def poll_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     question = parts[0][:300]
-    options = [opt[:100] for opt in parts]  # Fixed: skip question, max 10 options
+    options = [opt[:100] for opt in parts[1:11]]
     try:
         await chat.send_poll(question=question, options=options, is_anonymous=False)
     except TelegramError as e:
