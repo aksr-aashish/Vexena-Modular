@@ -10,16 +10,18 @@ from vexena.db import init_databases, close_databases
 from vexena.modules.antispam import load_db_cache
 from vexena.modules.afk import load_afk_cache
 from vexena.modules.welcome import load_welcome_cache
+from vexena.modules.notes import load_notes_filters_cache
 import vexena.modules
 
 logging.basicConfig(
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    format="%(asctime)s | %(levelname)-5s | %(message)s",
+    datefmt="%H:%M:%S",
     level=logging.INFO,
 )
-logging.getLogger("httpx").setLevel(logging.WARNING)
-logging.getLogger("httpcore").setLevel(logging.WARNING)
+for noisy_logger in ("httpx", "httpcore", "telegram", "apscheduler"):
+    logging.getLogger(noisy_logger).setLevel(logging.WARNING)
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("vexena")
 
 
 async def post_init(app: Application):
@@ -28,13 +30,14 @@ async def post_init(app: Application):
     await load_db_cache()
     await load_afk_cache()
     await load_welcome_cache()
-    logger.info("✦ Vexena online hai (Databases + Cache synced)!")
+    await load_notes_filters_cache()
+    logger.info("✦ Vexena online (Databases + Cache synced)")
 
 
 async def post_shutdown(app: Application):
     """Bot band hone par DB connections cleanly close karta hai."""
     await close_databases()
-    logger.info("✦ Vexena shutdown complete.")
+    logger.info("✦ Vexena shutdown complete")
 
 
 async def global_error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
@@ -57,9 +60,9 @@ def load_all_modules(app: Application):
                 mod.register_handlers(app)
                 loaded.append(module_name)
         except Exception as e:
-            logger.error(f"Module '{module_name}' load karne mein error: {e}")
+            logger.error(f"Module '{module_name}' load error: {e}")
 
-    print(f"✦ Loaded modules ({len(loaded)}): {', '.join(loaded)}")
+    logger.info(f"✦ Loaded modules ({len(loaded)}): {', '.join(loaded)}")
 
 
 def main():
@@ -75,7 +78,7 @@ def main():
     load_all_modules(app)
     app.add_error_handler(global_error_handler)
 
-    print("✦ Starting Vexena (Phase 2 — Full DB Mode)...")
+    logger.info("✦ Starting Vexena (Phase 2 — Full DB Mode)...")
     app.run_polling(
         allowed_updates=Update.ALL_TYPES,
         drop_pending_updates=True,
