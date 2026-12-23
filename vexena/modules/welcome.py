@@ -1,8 +1,15 @@
 import asyncio
 from html import escape
-from telegram import Update
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import TelegramError
-from telegram.ext import Application, CommandHandler, MessageHandler, ContextTypes, filters
+from telegram.ext import (
+    Application,
+    ChatMemberHandler,
+    CommandHandler,
+    MessageHandler,
+    ContextTypes,
+    filters,
+)
 from vexena.utils.helpers import is_group_admin
 from vexena.db import repo
 from vexena.modules.logs import send_log
@@ -279,6 +286,58 @@ async def say_goodbye(update: Update, context: ContextTypes.DEFAULT_TYPE):
             pass
 
 
+async def on_bot_added(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Jab bot kisi naye Group ya Channel mein add ho, ek warm thank-you message bhejta hai."""
+    cmu = update.my_chat_member
+    if not cmu:
+        return
+
+    old_status = cmu.old_chat_member.status
+    new_status = cmu.new_chat_member.status
+    if old_status not in ("left", "kicked") or new_status not in ("member", "administrator"):
+        return
+
+    chat = cmu.chat
+    bot_username = context.bot.username or ""
+    bot_name = escape(context.bot.first_name or "Vexena")
+    chat_title = escape(chat.title or "this chat")
+
+    try:
+        if chat.type in ("group", "supergroup"):
+            kb = (
+                InlineKeyboardMarkup([[
+                    InlineKeyboardButton(
+                        "🚀 Setup Guide (PM)",
+                        url=f"https://t.me/{bot_username}?start=setup",
+                    ),
+                    InlineKeyboardButton(
+                        "📚 Help",
+                        url=f"https://t.me/{bot_username}?start=help",
+                    ),
+                ]])
+                if bot_username
+                else None
+            )
+            await context.bot.send_message(
+                chat.id,
+                f"🙏 <b>Thank you for adding {bot_name} to {chat_title}!</b>\n\n"
+                "Mujhe <b>Admin</b> permissions (Delete, Restrict, Pin) de dijiye taaki main "
+                "aapke group ko safely aur smartly manage kar sakoon.\n"
+                "<i>Quick start ke liye neeche buttons use karein.</i>",
+                parse_mode="HTML",
+                reply_markup=kb,
+            )
+        elif chat.type == "channel":
+            await context.bot.send_message(
+                chat.id,
+                f"🙏 <b>Thank you for adding {bot_name} to {chat_title}!</b>\n"
+                f"<i>Is channel ka ID: <code>{chat.id}</code> — Log Channel connect karne ke liye group mein <code>/setlog {chat.id}</code> use karein.</i>",
+                parse_mode="HTML",
+            )
+    except TelegramError:
+        pass
+
+
 def register_handlers(app: Application):
     app.add_handler(CommandHandler("welcome", welcome_cmd))
     app.add_handler(CommandHandler("goodbye", goodbye_cmd))
@@ -298,3 +357,4 @@ def register_handlers(app: Application):
         ),
         group=6,
     )
+    app.add_handler(ChatMemberHandler(on_bot_added, ChatMemberHandler.MY_CHAT_MEMBER))
