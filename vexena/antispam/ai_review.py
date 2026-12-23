@@ -79,7 +79,8 @@ def _extract_json_block(raw_text: str) -> dict | None:
 
 async def review_spam_with_gemini(text: str) -> dict:
     """Gemini REST API se reported message review karta hai (timeout/error par local fallback)."""
-    fallback_phrase = local_extract_phrase(text)
+    msg_sample = (text or "")[:1000].strip()
+    fallback_phrase = local_extract_phrase(msg_sample)
     fallback = {
         "verdict": "Uncertain",
         "confidence": 0,
@@ -93,8 +94,8 @@ async def review_spam_with_gemini(text: str) -> dict:
         fallback["reason"] = "GEMINI_API_KEY set nahi hai (local extractor used)."
         return fallback
 
-        model = get_gemini_model().removeprefix("models/").split(":", 1)[0].strip() or "gemini-2.5-flash"
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    model = get_gemini_model().removeprefix("models/").split(":", 1)[0].strip() or "gemini-2.5-flash"
+    url = f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model}:generateContent"
     if not url.startswith("https://"):
         fallback["reason"] = "Invalid Gemini URL (local extractor used)."
         return fallback
