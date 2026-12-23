@@ -3,31 +3,43 @@ from html import escape
 from telegram import Update, User
 from telegram.ext import Application, MessageHandler, ContextTypes, filters
 from vexena.db import repo
+from vexena.utils.helpers import ANON_ADMIN_ID, CHANNEL_BOT_ID, TELEGRAM_SERVICE_ID
 
-SEEN_USERS: dict[int, str] = {}
+IGNORED_USER_IDS = {ANON_ADMIN_ID, CHANNEL_BOT_ID, TELEGRAM_SERVICE_ID}
+MAX_SEEN_USERS = 5000
+
+# {user_id: (username_lower, first_name)}
+SEEN_USERS: dict[int, tuple[str, str]] = {}
+
+
+def _save_user(user: User):
+    if user.is_bot or user.id in IGNORED_USER_IDS:
+        return
+    uname = (user.username or "").lower()
+    fname = user.first_name or ""
+    state = (uname, fname)
+    if SEEN_USERS.get(user.id) == state:
+        return
+    if len(SEEN_USERS) >= MAX_SEEN_USERS:
+        SEEN_USERS.clear()
+    SEEN_USERS[user.id] = state
+    asyncio.create_task(repo.upsert_user(user.id, uname, fname))
 
 
 async def track_users(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Group messages aur naye joins se users ka username silently DB mein save karta hai."""
-    if not update.effective_chat:
+    """Group aur PM users ka username + naam silently DB mein save karta hai."""
+    chat = update.effective_chat
+    if not chat:
         return
 
-    users_to_save: list[User] = []
-    if update.effective_user and not update.effective_user.is_bot:
-        users_to_save.append(update.effective_user)
-
     msg = update.effective_message
+    if update.effective_user:
+        if not (msg and msg.sender_chat and msg.sender_chat.id == chat.id):
+            _save_user(update.effective_user)
+
     if msg and msg.new_chat_members:
         for member in msg.new_chat_members:
-            if not member.is_bot:
-                users_to_save.append(member)
-
-    for user in users_to_save:
-        uname = (user.username or "").lower()
-        if SEEN_USERS.get(user.id) == uname:
-            continue
-        SEEN_USERS[user.id] = uname
-        asyncio.create_task(repo.upsert_user(user.id, uname, user.first_name or ""))
+            _save_user(member)
 
 
 async def resolve_target(
@@ -40,14 +52,14 @@ async def resolve_target(
       -2 -> Reply kisi channel / anonymous admin ke message par tha
       None -> Valid target nahi diya gaya
     """
-    msg = update.message
+    msg = update.effective_message
     args = list(context.args or [])
     if not msg:
         return None, None, "", args, False
 
     if msg.reply_to_message:
         rep = msg.reply_to_message
-        if rep.sender_chat:
+        if rep.sender_chat or (rep.from_user and rep.from_user.id in (ANON_ADMIN_ID, CHANNEL_BOT_ID)):
             return -2, None, "", args, True
         if rep.from_user:
             u = rep.from_user
@@ -91,7 +103,7 @@ async def send_target_error(msg, target_id: int | None, label: str, usage: str) 
         await msg.reply_text(
             f"⚠️ <code>{escape(label)}</code> database mein nahi mila.\n"
             "<i>Bot sirf unhi usernames ko yaad rakhta hai jinhone is update ke baad "
-            "group mein koi message ya join kiya ho. Purane users par <b>User ID</b> use karo.</i>",
+            "koi message ya join kiya ho. Purane users par <b>User ID</b> use karo.</i>",
             parse_mode="HTML",
         )
         return True
@@ -111,4 +123,10 @@ def display_target(target_id: int, label: str) -> str:
 
 
 def register_handlers(app: Application):
-    app.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.ALL, track_users), group=10)
+    app.add_handler(
+        MessageHandler(
+            (filters.ChatType.GROUPS | filters.ChatType.PRIVATE) & filters.ALL,
+            track_users,
+        ),
+        group=-1,
+    )
