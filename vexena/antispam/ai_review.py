@@ -93,9 +93,11 @@ async def review_spam_with_gemini(text: str) -> dict:
         fallback["reason"] = "GEMINI_API_KEY set nahi hai (local extractor used)."
         return fallback
 
-    model = get_gemini_model()
-    url = f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model}:generateContent"
-    msg_sample = (text or "")[:1000]
+        model = get_gemini_model().removeprefix("models/").split(":", 1)[0].strip() or "gemini-2.5-flash"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    if not url.startswith("https://"):
+        fallback["reason"] = "Invalid Gemini URL (local extractor used)."
+        return fallback
 
     prompt = (
         "You are a Telegram anti-spam moderator reviewing a user-reported message "
