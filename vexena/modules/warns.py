@@ -118,7 +118,7 @@ async def warn_action_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     target_id = int(parts[2])
     safe_admin = escape(admin_user.first_name or "Admin")
 
-    if target_id in (context.bot.id, admin_user.id, chat.id) | PROTECTED_IDS:
+    if target_id in {context.bot.id, admin_user.id, chat.id} | PROTECTED_IDS:
         await query.answer("Is user par action nahi le sakte.", show_alert=True)
         return
 
