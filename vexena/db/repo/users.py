@@ -1,5 +1,7 @@
 from vexena.db import postgres as pg_mod
 
+_users_ready = False
+
 
 async def fetch_all_trust():
     if not pg_mod.pg_pool:
@@ -48,7 +50,8 @@ async def save_user_trust(
 
 
 async def ensure_users_table():
-    if not pg_mod.pg_pool:
+    global _users_ready
+    if _users_ready or not pg_mod.pg_pool:
         return
     async with pg_mod.pg_pool.acquire() as conn:
         await conn.execute(
@@ -64,6 +67,7 @@ async def ensure_users_table():
         await conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_users_username ON users (LOWER(username))"
         )
+    _users_ready = True
 
 
 async def upsert_user(user_id: int, username: str | None, first_name: str = ""):
@@ -105,3 +109,14 @@ async def get_user_id_by_username(username: str) -> int | None:
             clean_username,
         )
         return row["user_id"] if row else None
+
+
+async def get_user_by_id(user_id: int):
+    if not pg_mod.pg_pool:
+        return None
+    await ensure_users_table()
+    async with pg_mod.pg_pool.acquire() as conn:
+        return await conn.fetchrow(
+            "SELECT user_id, username, first_name FROM users WHERE user_id = $1",
+            user_id,
+        )
