@@ -19,6 +19,13 @@ async def save_mongo_keyword(phrase: str):
     )
 
 
+async def delete_mongo_keyword(phrase: str) -> bool:
+    if mongo_mod.mongo_db is None:
+        return False
+    res = await mongo_mod.mongo_db.spam_keywords.delete_one({"keyword": phrase})
+    return res.deleted_count > 0
+
+
 async def fetch_learned_patterns(limit: int = 100) -> list[set[str]]:
     if mongo_mod.mongo_db is None:
         return []
@@ -56,3 +63,44 @@ async def log_action(
         "reason": reason,
         "timestamp": time.time(),
     })
+
+
+async def fetch_user_history(
+    chat_id: int,
+    target_id: int,
+    limit: int = 10,
+) -> list[dict] | None:
+    """User ka moderation history return karta hai (Mongo disconnected ho to None)."""
+    if mongo_mod.mongo_db is None:
+        return None
+    cursor = (
+        mongo_mod.mongo_db.action_logs.find(
+            {"chat_id": chat_id, "target_id": target_id},
+            {"_id": 0, "admin_id": 1, "target_id": 1, "action": 1, "reason": 1, "timestamp": 1},
+        )
+        .sort("timestamp", -1)
+        .limit(limit)
+    )
+    return [doc async for doc in cursor]
+
+
+async def fetch_recent_logs(
+    chat_id: int,
+    limit: int = 15,
+    action_filter: str | None = None,
+) -> list[dict] | None:
+    """Group ke recent moderation logs return karta hai (Mongo disconnected ho to None)."""
+    if mongo_mod.mongo_db is None:
+        return None
+    query: dict = {"chat_id": chat_id}
+    if action_filter:
+        query["action"] = action_filter.strip().lstrip("#").lower()
+    cursor = (
+        mongo_mod.mongo_db.action_logs.find(
+            query,
+            {"_id": 0, "admin_id": 1, "target_id": 1, "action": 1, "reason": 1, "timestamp": 1},
+        )
+        .sort("timestamp", -1)
+        .limit(limit)
+    )
+    return [doc async for doc in cursor]
