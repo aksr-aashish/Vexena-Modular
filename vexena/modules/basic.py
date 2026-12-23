@@ -62,7 +62,7 @@ def _pm_start_text(user_name: str, bot_name: str) -> str:
         f"✦ <b>Namaste {escape(user_name)}!</b>\n"
         f"Main <b>{escape(bot_name)}</b> hoon — aapka fast aur smart <b>Group Management Bot</b>.\n\n"
         f"<b>Main Features:</b>\n"
-        f"• 🛡 <b>Anti-Spam &amp; Raid Shield</b> — Flood, links, duplicate aur self-learning spam block\n"
+        f"• 🛡 <b>Anti-Spam &amp; Global Trust</b> — Cross-group score (<code>-10..+10</code>), Raid Shield &amp; AI-reviewed spam queue\n"
         f"• 🔨 <b>Moderation</b> — Reply, <code>@username</code> aur User ID se ban, mute, kick, warn\n"
         f"• ✅ <b>Approved Users</b> — Trusted members ko Anti-Spam, Locks &amp; Blacklist bypass\n"
         f"• 👋 <b>Welcome &amp; Rules</b> — Custom greeting, goodbye aur locks\n"
@@ -90,7 +90,7 @@ def get_pm_start_keyboard(bot_username: str) -> InlineKeyboardMarkup:
         rows.append([
             InlineKeyboardButton(
                 "➕ Add Me to Your Group",
-                url=f"https://t.me/{bot_username}?startgroup=true&admin={ADMIN_PERMS}",
+                url=f"[https://t.me/](https://t.me/){bot_username}?startgroup=true&admin={ADMIN_PERMS}",
             )
         ])
     rows.extend([
@@ -109,7 +109,7 @@ def get_pm_start_keyboard(bot_username: str) -> InlineKeyboardMarkup:
 def get_group_start_keyboard(bot_username: str) -> InlineKeyboardMarkup:
     row = []
     if bot_username:
-        row.append(InlineKeyboardButton("💬 Open in PM", url=f"https://t.me/{bot_username}?start=help"))
+        row.append(InlineKeyboardButton("💬 Open in PM", url=f"[https://t.me/](https://t.me/){bot_username}?start=help"))
     row.append(InlineKeyboardButton("📚 Commands", callback_data="help_main"))
     return InlineKeyboardMarkup([row])
 
@@ -251,7 +251,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if bot_username:
                 kb.append([InlineKeyboardButton(
                     "➕ Add Me to Your Group",
-                    url=f"https://t.me/{bot_username}?startgroup=true&admin={ADMIN_PERMS}",
+                    url=f"[https://t.me/](https://t.me/){bot_username}?startgroup=true&admin={ADMIN_PERMS}",
                 )])
             kb.append([
                 InlineKeyboardButton("📚 Help Menu", callback_data="help_main"),
@@ -341,7 +341,7 @@ async def poll_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     question = parts[0][:300]
-    options = [opt[:100] for opt in parts[1:11]]
+    options = [opt[:100] for opt in parts]
     try:
         await chat.send_poll(question=question, options=options, is_anonymous=False)
     except TelegramError as e:
@@ -608,7 +608,7 @@ async def help_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if bot_username:
                 kb.append([InlineKeyboardButton(
                     "➕ Add Me to Your Group",
-                    url=f"https://t.me/{bot_username}?startgroup=true&admin={ADMIN_PERMS}",
+                    url=f"[https://t.me/](https://t.me/){bot_username}?startgroup=true&admin={ADMIN_PERMS}",
                 )])
             kb.append([
                 InlineKeyboardButton("📚 Help Menu", callback_data="help_main"),
@@ -635,35 +635,33 @@ async def help_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
         elif data == "help_as_menu":
             await query.edit_message_text(
-                "🛡 <b>Anti-Spam Module</b>\nGroup ko flood, links, scam words aur raids se bachane ke liye.\nNeeche se chunein:",
+                "🛡 <b>Anti-Spam Module</b>\nGlobal Trust (<code>-10..+10</code>), Raid Shield aur AI-reviewed spam queue.\nNeeche se chunein:",
                 parse_mode="HTML",
                 reply_markup=get_antispam_keyboard(),
             )
         elif data == "help_as_cmds":
             await query.edit_message_text(
-                "🛡 <b>Anti-Spam Commands (Admins)</b>\n\n"
-                "• <code>/antispam</code> — Status &amp; DB stats\n"
-                "• <code>/antispam on</code> | <code>off</code> | <code>unlock</code> | <code>reload</code>\n"
-                "• <code>/allow &lt;domain&gt;</code> — Domain whitelist\n"
-                "• <code>/reportspam</code> — Reply karke spam sikhao + delete\n"
-                "• <code>/spamwords [page|search]</code> — Global keywords list\n"
-                "• <code>/rmspamword &lt;phrase&gt;</code> — Keyword hatao\n"
-                "• <code>/trust</code> — User ka Trust Score dekhein\n"
-                "• <code>/settrust &lt;score&gt;</code> | <code>/resettrust</code> — Score set/reset",
+                "🛡 <b>Anti-Spam Commands</b>\n\n"
+                "• <code>/antispam [on|off|unlock|reload]</code> — Admin\n"
+                "• <code>/allow &lt;domain&gt;</code> — Domain whitelist (Admin)\n"
+                "• <code>/reportspam</code> — Reply (<b>koi bhi</b>); match = delete+alert, naya = AI+Owner review\n"
+                "• <code>/spamwords [page|search]</code> — Global keywords (Admin)\n"
+                "• <code>/rmspamword &lt;phrase&gt;</code> — Owner / Bot Mods only\n"
+                "• <code>/trust</code> — Global + is group ka temp override dekhein\n"
+                "• <code>/settrust &lt;0..10&gt; [time]</code> — Group temp override (default <code>7d</code>)\n"
+                "• <code>/resettrust</code> — Group temp override hatayein\n"
+                "• <code>/setglobaltrust &lt;-10..10&gt;</code> | <code>/resetglobaltrust</code> — Owner/Mods",
                 parse_mode="HTML",
                 reply_markup=get_back_to_as_keyboard(),
             )
         elif data == "help_as_feat":
             await query.edit_message_text(
                 "⚙️ <b>Anti-Spam Features</b>\n\n"
-                "• <b>Flood Guard:</b> 5s mein 5+ messages delete\n"
-                "• <b>Duplicate Filter:</b> 3x same message delete (Hindi/emoji safe)\n"
-                "• <b>Link Blocker:</b> Normal + hidden links block\n"
-                "• <b>Caps &amp; Emoji Shield:</b> 75%+ CAPS &amp; 10+ emoji bombs\n"
-                "• <b>Scam Keywords:</b> Local + MongoDB regex filter\n"
-                "• <b>Self-Learning:</b> <code>/reportspam</code> patterns (60%+ match)\n"
-                "• <b>Raid Shield:</b> 10s mein 5+ joins par alert (5m lock)\n"
-                "• <b>Trust &amp; Watchlist:</b> Clean chat <code>+1</code> (har 5 par DB sync); <code>-6</code> par admin alert; Ignore se score <code>0</code> par reset",
+                "• <b>Flood, Link &amp; Dup Guard:</b> 5s/5+ msgs, hidden links, Hindi/emoji-safe 3x dup\n"
+                "• <b>Caps, Emoji &amp; Keywords:</b> 75%+ CAPS, 10+ emoji bombs, Local + MongoDB regex\n"
+                "• <b>Global Trust (-10..+10):</b> 1 group/din max <code>-3</code> penalty; clean chat <code>+1</code> every 6h (spam ke baad 24h pause)\n"
+                "• <b>Watchlist (&lt;= -6):</b> Join &amp; spam par Mute (30m) / Ban / Ignore (24h local temp 0)\n"
+                "• <b>Moderated /reportspam:</b> Known word turant delete+admin tag; naya word Gemini AI review ke saath Owner Log Group mein Approve/Deny",
                 parse_mode="HTML",
                 reply_markup=get_back_to_as_keyboard(),
             )
@@ -673,7 +671,7 @@ async def help_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "• Group <b>Admins/Owner</b>, admin bots aur <b>Approved Users</b> bypass rehte hain\n"
                 "• Photo/Video ke andar likha text (OCR) nahi padhta\n"
                 "• Voice/Audio scan nahi karta\n"
-                "• Auto permanent ban nahi karta (delete + <code>-6</code> par 30m mute/ignore alert)\n"
+                "• Auto permanent ban nahi karta (delete + Mute/Ban/Ignore buttons)\n"
                 "• Sirf <b>Groups</b> mein active rehta hai",
                 parse_mode="HTML",
                 reply_markup=get_back_to_as_keyboard(),
