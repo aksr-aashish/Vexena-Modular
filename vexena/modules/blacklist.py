@@ -1,33 +1,16 @@
+import asyncio
 import re
 from collections import defaultdict
 from html import escape
 from telegram import Update
 from telegram.error import TelegramError
 from telegram.ext import Application, CommandHandler, MessageHandler, ContextTypes, filters
-from vexena.utils.helpers import is_admin
+from vexena.utils.helpers import is_admin, is_group_admin
 from vexena.db import repo
+from vexena.modules.logs import send_log
 
 # In-memory Write-Through Cache: {chat_id: set[str]}
 BLACKLIST_CACHE: dict[int, set[str]] = defaultdict(set)
-
-
-async def _is_group_admin(update: Update) -> bool:
-    if not update.effective_chat or update.effective_chat.type == "private":
-        await update.message.reply_text(
-            "Yeh command sirf <b>Groups</b> mein kaam karta hai.", parse_mode="HTML"
-        )
-        return False
-
-    if update.effective_message and update.effective_message.sender_chat:
-        if update.effective_message.sender_chat.id == update.effective_chat.id:
-            return True
-
-    if not await is_admin(update):
-        await update.message.reply_text(
-            "⚠️ Sirf <b>Group Admins</b> yeh command use kar sakte hain.", parse_mode="HTML"
-        )
-        return False
-    return True
 
 
 async def load_blacklist_cache():
@@ -49,84 +32,96 @@ async def load_blacklist_cache():
 
 
 async def addblock_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not await _is_group_admin(update):
+    if not await is_group_admin(update):
+        return
+    msg, chat, admin = update.effective_message, update.effective_chat, update.effective_user
+    if not msg or not chat:
         return
     if not context.args:
-        await update.message.reply_text(
+        await msg.reply_text(
             "Format: <code>/addblock &lt;word ya phrase&gt;</code>", parse_mode="HTML"
         )
         return
 
     phrase = " ".join(context.args).strip().lower()
-    chat_id = update.effective_chat.id
-
-    BLACKLIST_CACHE[chat_id].add(phrase)
-    await repo.save_blacklist(chat_id, sorted(BLACKLIST_CACHE[chat_id]))
-    await update.message.reply_text(
+    BLACKLIST_CACHE[chat.id].add(phrase)
+    await repo.save_blacklist(chat.id, sorted(BLACKLIST_CACHE[chat.id]))
+    asyncio.create_task(
+        send_log(context.bot, chat, admin, "blacklist_add", None, f"Added: {phrase}")
+    )
+    await msg.reply_text(
         f"🚫 Blacklist mein add ho gaya: <code>{escape(phrase)}</code> (DB synced).",
         parse_mode="HTML",
     )
 
 
 async def rmblock_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not await _is_group_admin(update):
+    if not await is_group_admin(update):
+        return
+    msg, chat, admin = update.effective_message, update.effective_chat, update.effective_user
+    if not msg or not chat:
         return
     if not context.args:
-        await update.message.reply_text(
+        await msg.reply_text(
             "Format: <code>/rmblock &lt;word ya phrase&gt;</code>", parse_mode="HTML"
         )
         return
 
     phrase = " ".join(context.args).strip().lower()
-    chat_id = update.effective_chat.id
-    current = BLACKLIST_CACHE.get(chat_id, set())
-
+    current = BLACKLIST_CACHE.get(chat.id, set())
     if phrase not in current:
-        await update.message.reply_text(
+        await msg.reply_text(
             f"<code>{escape(phrase)}</code> blacklist mein nahi mila.", parse_mode="HTML"
         )
         return
 
     current.remove(phrase)
-    await repo.save_blacklist(chat_id, sorted(current))
-    await update.message.reply_text(
+    await repo.save_blacklist(chat.id, sorted(current))
+    asyncio.create_task(
+        send_log(context.bot, chat, admin, "blacklist_remove", None, f"Removed: {phrase}")
+    )
+    await msg.reply_text(
         f"✅ Blacklist se hata diya gaya: <code>{escape(phrase)}</code>.",
         parse_mode="HTML",
     )
 
 
 async def blacklist_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat = update.effective_chat
-    if not chat or chat.type == "private":
-        await update.message.reply_text("Yeh command sirf groups mein kaam karta hai.")
+    msg, chat = update.effective_message, update.effective_chat
+    if not msg or not chat or chat.type == "private":
+        if msg:
+            await msg.reply_text("Yeh command sirf groups mein kaam karta hai.")
         return
 
     words = sorted(BLACKLIST_CACHE.get(chat.id, set()))
     if not words:
-        await update.message.reply_text("Is group mein abhi koi word blacklisted nahi hai.")
+        await msg.reply_text("Is group mein abhi koi word blacklisted nahi hai.")
         return
 
     items = "\n".join(f"• <code>{escape(w)}</code>" for w in words)
-    await update.message.reply_text(
+    await msg.reply_text(
         f"🚫 <b>Blacklisted Words ({len(words)}):</b>\n{items}",
         parse_mode="HTML",
     )
 
 
 async def clearblacklist_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not await _is_group_admin(update):
+    if not await is_group_admin(update):
+        return
+    msg, chat, admin = update.effective_message, update.effective_chat, update.effective_user
+    if not msg or not chat:
         return
 
-    chat_id = update.effective_chat.id
-    BLACKLIST_CACHE[chat_id].clear()
-    await repo.save_blacklist(chat_id, [])
-    await update.message.reply_text("🗑 Group ki poori blacklist clear kar di gayi.")
+    BLACKLIST_CACHE[chat.id].clear()
+    await repo.save_blacklist(chat.id, [])
+    asyncio.create_task(
+        send_log(context.bot, chat, admin, "blacklist_clear", None, "Cleared all blacklisted words")
+    )
+    await msg.reply_text("🗑 Group ki poori blacklist clear kar di gayi.")
 
 
 async def blacklist_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    msg = update.effective_message
-    chat = update.effective_chat
-    user = update.effective_user
+    msg, chat, user = update.effective_message, update.effective_chat, update.effective_user
     if not msg or not chat or not user or user.is_bot:
         return
 
@@ -138,23 +133,33 @@ async def blacklist_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not content:
         return
 
-    matched = False
-    for phrase in words:
-        if re.search(rf"\b{re.escape(phrase)}\b", content):
-            matched = True
-            break
-
-    if not matched:
+    matched_word = next(
+        (phrase for phrase in words if re.search(rf"\b{re.escape(phrase)}\b", content)),
+        None,
+    )
+    if not matched_word:
         return
 
-    # Sirf match hone par admin check karo (API calls bachane ke liye)
-    if msg.sender_chat and msg.sender_chat.id == chat.id:
+    # Anonymous admin & linked channel auto-forwards bypass
+    if msg.sender_chat and (
+        msg.sender_chat.id == chat.id or getattr(msg, "is_automatic_forward", False)
+    ):
         return
     if await is_admin(update):
         return
 
     try:
         await msg.delete()
+        asyncio.create_task(
+            send_log(
+                context.bot,
+                chat,
+                "Blacklist System",
+                "blacklist_delete",
+                user,
+                f"Matched: {matched_word}",
+            )
+        )
     except TelegramError:
         pass
 
