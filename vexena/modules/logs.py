@@ -1,16 +1,38 @@
 import logging
+from datetime import datetime, timezone, timedelta
 from html import escape
 from telegram import Update, Bot, Chat, User
 from telegram.error import TelegramError
 from telegram.ext import Application, CommandHandler, ContextTypes
-from vexena.utils.helpers import is_group_admin
+from vexena.utils.helpers import is_group_admin, ANON_ADMIN_ID, CHANNEL_BOT_ID, TELEGRAM_SERVICE_ID
 from vexena.db import repo
+from vexena.modules.users import resolve_target, send_target_error, display_target
 
 logger = logging.getLogger(__name__)
-ANON_ADMIN_ID = 1087968824
+IST = timezone(timedelta(hours=5, minutes=30))
+PROTECTED_IDS = {ANON_ADMIN_ID, CHANNEL_BOT_ID, TELEGRAM_SERVICE_ID}
 
 # In-memory Write-Through Cache: {group_chat_id: log_channel_id}
 LOG_CHANNELS: dict[int, int] = {}
+
+
+def _fmt_ist(ts: float | None) -> str:
+    if not ts:
+        return "N/A"
+    return datetime.fromtimestamp(ts, tz=IST).strftime("%d %b %I:%M %p")
+
+
+def _fmt_user_ref(uid: int | None, users_map: dict[int, dict], zero_label: str = "System / Anon") -> str:
+    if uid is None:
+        return "N/A"
+    if uid == 0:
+        return zero_label
+    info = users_map.get(uid)
+    if info and info.get("first_name"):
+        return f"{escape(info['first_name'])} (<code>{uid}</code>)"
+    if info and info.get("username"):
+        return f"@{escape(info['username'])} (<code>{uid}</code>)"
+    return f"<code>{uid}</code>"
 
 
 async def load_logs_cache():
@@ -87,13 +109,11 @@ async def setlog_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     channel_id = None
 
-    # Method 1: Channel se forwarded message par reply
     if msg.reply_to_message:
         fwd = getattr(msg.reply_to_message, "forward_origin", None)
         if fwd and getattr(fwd, "chat", None) and fwd.chat.type == "channel":
             channel_id = fwd.chat.id
 
-    # Method 2: Direct channel ID (/setlog -100...)
     if channel_id is None and context.args:
         raw_id = context.args[0].strip()
         clean_id = raw_id[1:] if raw_id.startswith("-") else raw_id
@@ -174,7 +194,134 @@ async def logchannel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+async def history_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await is_group_admin(update):
+        return
+    msg, chat = update.effective_message, update.effective_chat
+    if not msg or not chat:
+        return
+
+    target_id, _, label, rest_args, _ = await resolve_target(update, context)
+    usage = (
+        "Format:\n"
+        "• Reply karke <code>/history [limit]</code>\n"
+        "• <code>/history @username [limit]</code>\n"
+        "• <code>/history 123456789 [limit]</code>"
+    )
+    if await send_target_error(msg, target_id, label, usage):
+        return
+    if target_id == chat.id or target_id in PROTECTED_IDS:
+        await msg.reply_text("⚠️ Channel ya Anonymous Admin ka history record nahi hota.")
+        return
+
+    limit = 10
+    if rest_args and rest_args[0].isascii() and rest_args[0].isdigit():
+        limit = max(1, min(int(rest_args[0]), 25))
+
+    rows = await repo.fetch_user_history(chat.id, target_id, limit)
+    if rows is None:
+        await msg.reply_text("⚠️ MongoDB connected nahi hai — moderation history abhi unavailable hai.")
+        return
+    if not rows:
+        await msg.reply_text(
+            f"📜 {display_target(target_id, label)} ka is group mein koi moderation record nahi mila.",
+            parse_mode="HTML",
+        )
+        return
+
+    admin_ids = [r["admin_id"] for r in rows if r.get("admin_id")]
+    users_map = await repo.get_users_by_ids(admin_ids)
+
+    lines = [f"📜 <b>History — {display_target(target_id, label)}</b> (last {len(rows)}):\n"]
+    total_len = len(lines[0])
+    for i, r in enumerate(rows, 1):
+        action = escape(str(r.get("action") or "action").upper())
+        ts = _fmt_ist(r.get("timestamp"))
+        by = _fmt_user_ref(r.get("admin_id"), users_map)
+        raw_reason = str(r.get("reason") or "").strip()
+        if len(raw_reason) > 90:
+            raw_reason = raw_reason[:90] + "..."
+        reason_part = f" — {escape(raw_reason)}" if raw_reason else ""
+        entry = f"<b>{i}.</b> <code>#{action}</code> · <i>{ts}</i>\n    By: {by}{reason_part}"
+        if total_len + len(entry) + 1 > 3900:
+            lines.append("<i>...(baaki entries length limit ki wajah se skip ki gayi)</i>")
+            break
+        lines.append(entry)
+        total_len += len(entry) + 1
+
+    await msg.reply_text("\n".join(lines), parse_mode="HTML")
+
+
+async def recentlogs_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await is_group_admin(update):
+        return
+    msg, chat = update.effective_message, update.effective_chat
+    if not msg or not chat:
+        return
+
+    limit = 15
+    action_filter = None
+    if context.args:
+        first = context.args[0].strip()
+        if first.isascii() and first.isdigit():
+            limit = max(1, min(int(first), 25))
+        else:
+            action_filter = first.lstrip("#").lower()
+            if len(context.args) > 1 and context.args[1].isascii() and context.args[1].isdigit():
+                limit = max(1, min(int(context.args[1]), 25))
+
+    rows = await repo.fetch_recent_logs(chat.id, limit, action_filter)
+    if rows is None:
+        await msg.reply_text("⚠️ MongoDB connected nahi hai — recent logs abhi unavailable hai.")
+        return
+    if not rows:
+        extra = f" (filter: <code>{escape(action_filter)}</code>)" if action_filter else ""
+        await msg.reply_text(
+            f"📋 Is group mein abhi koi moderation log nahi mila{extra}.",
+            parse_mode="HTML",
+        )
+        return
+
+    lookup_ids = []
+    for r in rows:
+        if r.get("admin_id"):
+            lookup_ids.append(r["admin_id"])
+        if r.get("target_id"):
+            lookup_ids.append(r["target_id"])
+    users_map = await repo.get_users_by_ids(lookup_ids)
+
+    header = f"📋 <b>Recent Logs</b> (last {len(rows)}"
+    if action_filter:
+        header += f", filter: <code>#{escape(action_filter.upper())}</code>"
+    header += "):\n"
+    lines = [header]
+    total_len = len(header)
+
+    for i, r in enumerate(rows, 1):
+        action = escape(str(r.get("action") or "action").upper())
+        ts = _fmt_ist(r.get("timestamp"))
+        by = _fmt_user_ref(r.get("admin_id"), users_map)
+        target = _fmt_user_ref(r.get("target_id"), users_map)
+        raw_reason = str(r.get("reason") or "").strip()
+        if len(raw_reason) > 70:
+            raw_reason = raw_reason[:70] + "..."
+        reason_part = f"\n    Note: {escape(raw_reason)}" if raw_reason else ""
+        entry = (
+            f"<b>{i}.</b> <code>#{action}</code> · <i>{ts}</i>\n"
+            f"    User: {target} | By: {by}{reason_part}"
+        )
+        if total_len + len(entry) + 1 > 3900:
+            lines.append("<i>...(baaki entries length limit ki wajah se skip ki gayi)</i>")
+            break
+        lines.append(entry)
+        total_len += len(entry) + 1
+
+    await msg.reply_text("\n".join(lines), parse_mode="HTML")
+
+
 def register_handlers(app: Application):
     app.add_handler(CommandHandler("setlog", setlog_cmd))
     app.add_handler(CommandHandler("unsetlog", unsetlog_cmd))
     app.add_handler(CommandHandler("logchannel", logchannel_cmd))
+    app.add_handler(CommandHandler("history", history_cmd))
+    app.add_handler(CommandHandler("recentlogs", recentlogs_cmd))
