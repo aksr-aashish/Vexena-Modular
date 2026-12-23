@@ -5,11 +5,13 @@ from telegram.error import TelegramError
 from telegram.ext import Application, CommandHandler, ContextTypes
 from vexena.utils.helpers import is_group_admin, auto_delete
 
+MAX_PURGE = 500
+
 
 async def del_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await is_group_admin(update):
         return
-    msg = update.message
+    msg = update.effective_message
     if not msg:
         return
     if not msg.reply_to_message:
@@ -34,8 +36,7 @@ async def del_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def purge_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await is_group_admin(update):
         return
-    msg = update.message
-    chat = update.effective_chat
+    msg, chat = update.effective_message, update.effective_chat
     if not msg or not chat:
         return
 
@@ -50,8 +51,17 @@ async def purge_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     end_id = msg.message_id
     if start_id > end_id:
         start_id, end_id = end_id, start_id
-    msg_ids = list(range(start_id, end_id + 1))
 
+    total_range = end_id - start_id + 1
+    if total_range > MAX_PURGE:
+        await msg.reply_text(
+            f"⚠️ Ek baar mein max <code>{MAX_PURGE}</code> messages purge ho sakte hain "
+            f"(selected: <code>{total_range}</code>).",
+            parse_mode="HTML",
+        )
+        return
+
+    msg_ids = list(range(start_id, end_id + 1))
     deleted = 0
     for i in range(0, len(msg_ids), 100):
         chunk = msg_ids[i : i + 100]
@@ -76,12 +86,12 @@ async def purge_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def pin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await is_group_admin(update):
         return
-    msg = update.message
+    msg = update.effective_message
     if not msg:
         return
     if not msg.reply_to_message:
         await msg.reply_text(
-            "Jis message ko pin karna hai us par reply karke <code>/pin</code> likho.",
+            "Jis message ko pin karna hai us par reply karke <code>/pin [silent]</code> likho.",
             parse_mode="HTML",
         )
         return
@@ -97,16 +107,19 @@ async def pin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def unpin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await is_group_admin(update):
         return
-    msg = update.message
-    chat = update.effective_chat
+    msg, chat = update.effective_message, update.effective_chat
     if not msg or not chat:
         return
     try:
-        if msg.reply_to_message:
+        if context.args and context.args[0].lower() == "all":
+            await chat.unpin_all_messages()
+            await msg.reply_text("📌 Saare pinned messages unpin kar diye gaye.")
+        elif msg.reply_to_message:
             await chat.unpin_message(message_id=msg.reply_to_message.message_id)
+            await msg.reply_text("Message unpin kar diya gaya.")
         else:
             await chat.unpin_message()
-        await msg.reply_text("Message unpin kar diya gaya.")
+            await msg.reply_text("Message unpin kar diya gaya.")
     except TelegramError as e:
         await msg.reply_text(f"Unpin nahi ho paya: {escape(e.message)}", parse_mode="HTML")
 
