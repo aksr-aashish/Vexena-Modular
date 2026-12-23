@@ -1,9 +1,9 @@
 import asyncio
 import math
-import re
 import time
+import uuid
 from html import escape
-from telegram import Update
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import TelegramError
 from telegram.ext import (
     Application,
@@ -15,28 +15,32 @@ from telegram.ext import (
 )
 from vexena.utils.helpers import (
     is_group_admin,
+    is_anon_admin_message,
+    is_bot_staff,
+    get_owner_log_group_id,
+    parse_duration,
     ANON_ADMIN_ID,
     CHANNEL_BOT_ID,
     TELEGRAM_SERVICE_ID,
 )
 from vexena.db import repo
 from vexena.modules.logs import send_log
+from vexena.modules.approved import is_approved
 from vexena.modules.users import resolve_target, send_target_error, display_target
-from vexena.antispam import core, watchers
+from vexena.antispam import core, watchers, ai_review
 from vexena.antispam.core import (
     load_db_cache,
     is_enabled,
     ANTISPAM_ENABLED,
     WHITELIST,
-    USER_TRUST,
     RAID_LOCK_UNTIL,
     RAID_COOLDOWN_UNTIL,
 )
 
 PROTECTED_IDS = {ANON_ADMIN_ID, CHANNEL_BOT_ID, TELEGRAM_SERVICE_ID}
-MIN_TRUST_SCORE = -100
-MAX_TRUST_SCORE = 1000
 SPAMWORDS_PER_PAGE = 25
+DEFAULT_OVERRIDE_MINS = 7 * 1440  # 7 days
+MAX_OVERRIDE_MINS = 30 * 1440     # 30 days
 
 
 def _parse_signed_int(raw: str) -> int | None:
@@ -47,15 +51,23 @@ def _parse_signed_int(raw: str) -> int | None:
     return None
 
 
-def _trust_badge_emoji(score: int) -> str:
-    label = core.get_trust_badge(score)
-    if label == "Trusted":
-        return "🟢 Trusted"
-    if label == "Neutral":
-        return "🟡 Neutral"
-    if label == "Low Trust":
-        return "🟠 Low Trust"
-    return "🔴 Watchlist"
+async def _require_bot_staff(update: Update) -> bool:
+    msg = update.effective_message
+    user = update.effective_user
+    if is_anon_admin_message(update):
+        if msg:
+            await msg.reply_text(
+                "⚠️ Yeh global command Anonymous Admin se nahi chal sakta. Apni real Owner/Mod ID se use karo."
+            )
+        return False
+    if not user or not is_bot_staff(user.id):
+        if msg:
+            await msg.reply_text(
+                "⚠️ Sirf <b>Bot Owner</b> ya <b>Bot Mods</b> yeh command use kar sakte hain.",
+                parse_mode="HTML",
+            )
+        return False
+    return True
 
 
 async def antispam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -75,14 +87,14 @@ async def antispam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:
             raid_active = "Standby"
         await msg.reply_text(
-            f"🛡 <b>Anti-Spam (DB Synced):</b> <code>{status}</code>\n"
+            f"🛡 <b>Anti-Spam (Global Trust Mode):</b> <code>{status}</code>\n"
             f"• <b>Raid Shield:</b> <code>{raid_active}</code>\n"
+            f"• <b>Global Range:</b> <code>-10</code> se <code>+10</code> (Alert: <code>&lt;= -6</code>)\n"
             f"• <b>Keywords Loaded:</b> <code>{len(core.SCAM_KEYWORDS)}</code>\n"
             f"• <b>Learned Patterns:</b> <code>{len(core.LEARNED_SPAM_SETS)}</code>\n"
             f"• <b>Whitelisted Items:</b> <code>{len(core.WHITELIST[chat.id])}</code>\n"
-            "Commands: <code>/antispam on</code> | <code>off</code> | <code>reload</code> | "
-            "<code>unlock</code> | <code>/allow</code> | <code>/reportspam</code> | "
-            "<code>/spamwords</code> | <code>/rmspamword</code>",
+            "Commands: <code>/antispam on</code> | <code>off</code> | <code>unlock</code> | <code>reload</code>\n"
+            "<code>/allow</code> | <code>/reportspam</code> | <code>/spamwords</code> | <code>/trust</code>",
             parse_mode="HTML",
         )
         return
@@ -143,11 +155,16 @@ async def allow_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def reportspam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not await is_group_admin(update):
+    """Koi bhi member reply karke report kar sakta hai:
+    - Branch A (existing keyword match): turant delete + group admins ko Mute/Ban/Ignore tag.
+    - Branch B (new spam): AI review + Owner Log Group mein Approve/Penalty/Deny queue.
+    """
+    msg, chat, reporter = update.effective_message, update.effective_chat, update.effective_user
+    if not msg or not chat or chat.type == "private":
+        if msg:
+            await msg.reply_text("Yeh command sirf <b>Groups</b> mein kaam karta hai.", parse_mode="HTML")
         return
-    msg, chat, admin = update.effective_message, update.effective_chat, update.effective_user
-    if not msg or not chat:
-        return
+
     if not msg.reply_to_message:
         await msg.reply_text(
             "Kisi spam message par reply karke <code>/reportspam</code> likho.",
@@ -156,55 +173,227 @@ async def reportspam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     target_msg = msg.reply_to_message
-    if target_msg.sender_chat and target_msg.sender_chat.id == chat.id:
-        await msg.reply_text("⚠️ Anonymous Admin ke message ko spam report nahi kar sakte.")
+    if getattr(target_msg, "is_automatic_forward", False) or (
+        target_msg.sender_chat and target_msg.sender_chat.id == chat.id
+    ):
+        await msg.reply_text("⚠️ Anonymous Admin ya linked channel post ko report nahi kar sakte.")
         return
+
+    reporter_is_anon = is_anon_admin_message(update)
+    reporter_id = 0 if reporter_is_anon or not reporter else reporter.id
+    reporter_name = (
+        "Anonymous Admin" if reporter_is_anon or not reporter else (reporter.first_name or str(reporter_id))
+    )
+
+    is_channel_sender = bool(target_msg.sender_chat and target_msg.sender_chat.id != chat.id)
+    target_user = None if is_channel_sender else target_msg.from_user
+
+    if not is_channel_sender:
+        if not target_user or target_user.is_bot or target_user.id == context.bot.id or target_user.id in PROTECTED_IDS:
+            await msg.reply_text("⚠️ Bots ya system messages report nahi kar sakte.")
+            return
+        if reporter_id and target_user.id == reporter_id:
+            await msg.reply_text("⚠️ Apne khud ke message ko report nahi kar sakte.")
+            return
+        if is_approved(chat.id, target_user.id):
+            await msg.reply_text("ℹ️ Yeh user is group mein Approved hai.")
+            return
+        admin_ids, _ = await core.get_cached_admins(chat)
+        if target_user.id in admin_ids:
+            await msg.reply_text("⚠️ Group Admin/Owner ke message ko report nahi kar sakte.")
+            return
 
     text = (target_msg.text or target_msg.caption or "").strip()
     if not text:
-        await msg.reply_text("Is message mein text nahi hai jo seekh sakoon.")
+        await msg.reply_text("⚠️ Is message mein text/caption nahi hai.")
         return
 
-    words = core.extract_words(text[:500])
-    if words:
-        core.LEARNED_SPAM_SETS.append(words)
-        asyncio.create_task(repo.save_learned_pattern(words))
+    # Per-user cooldown (Bot Owner/Mods & Anon Admin skip)
+    now = time.time()
+    if reporter_id and not is_bot_staff(reporter_id):
+        last_rep = core.REPORT_USER_COOLDOWN.get(reporter_id, 0.0)
+        if (now - last_rep) < core.REPORT_COOLDOWN_SECS:
+            wait = int(core.REPORT_COOLDOWN_SECS - (now - last_rep)) + 1
+            await msg.reply_text(
+                f"⏳ Thoda wait karo — agla <code>/reportspam</code> <code>{wait}s</code> baad kar sakte ho.",
+                parse_mode="HTML",
+            )
+            return
 
-    clean = core.normalize_text(text[:500])
-    if clean:
-        phrase = clean[:60].strip() if len(clean) <= 60 else " ".join(sorted(words)[:4])
-    else:
-        phrase = re.sub(r"\s+", " ", text[:60].lower()).strip()
+    # -------- BRANCH A: Already matched existing spam keyword --------
+    matched_kw = core.match_spam_keyword(text)
+    if matched_kw:
+        pair = (chat.id, target_msg.message_id)
+        if pair in core.MATCHED_REPORT_SEEN:
+            await msg.reply_text("ℹ️ Yeh spam message pehle hi handle ho raha hai.")
+            return
+        core.MATCHED_REPORT_SEEN.append(pair)
+        if reporter_id:
+            core.REPORT_USER_COOLDOWN[reporter_id] = now
 
-    saved = core.save_new_spam_phrase(phrase) if phrase else False
+        try:
+            await target_msg.delete()
+        except TelegramError:
+            pass
 
-    target_user = target_msg.from_user
-    log_target = None
-    if (
-        target_user
-        and not target_user.is_bot
-        and target_user.id not in PROTECTED_IDS
-        and not target_msg.sender_chat
-    ):
-        key = (chat.id, target_user.id)
-        core.USER_TRUST[key] -= 5
-        core.clear_trust_dirty(key)
-        asyncio.create_task(repo.save_user_trust(chat.id, target_user.id, core.USER_TRUST[key]))
-        log_target = target_user
+        asyncio.create_task(
+            repo.log_action(
+                chat.id,
+                reporter_id,
+                target_user.id if target_user else None,
+                "reportspam_match",
+                f"Matched: {matched_kw[:60]}",
+            )
+        )
+        asyncio.create_task(
+            send_log(
+                context.bot,
+                chat,
+                reporter if not reporter_is_anon else None,
+                "reportspam_match",
+                target_user,
+                f"Deleted matched keyword: {matched_kw[:60]}",
+            )
+        )
+        if is_channel_sender:
+            ch_title = target_msg.sender_chat.title or str(target_msg.sender_chat.id)
+            await msg.reply_text(
+                f"🚨 <b>Known Spam Deleted!</b>\n"
+                f"• <b>Channel:</b> {escape(ch_title)}\n"
+                f"• <b>Keyword:</b> <code>{escape(matched_kw[:60])}</code>",
+                parse_mode="HTML",
+            )
+        else:
+            await core.notify_admins_matched_spam(
+                context.bot, chat, target_user, matched_kw, reporter_name
+            )
+        return
 
-    admin_id = admin.id if admin and admin.id != ANON_ADMIN_ID else 0
-    asyncio.create_task(
-        repo.log_action(chat.id, admin_id, log_target.id if log_target else None, "reportspam", phrase)
+    # -------- BRANCH B: New spam -> AI review + Owner Log Group queue --------
+    owner_log_id = get_owner_log_group_id()
+    if not owner_log_id:
+        await msg.reply_text(
+            "⚠️ Global review log group abhi configure nahi hai (<code>OWNER_LOG_GROUP_ID</code>).",
+            parse_mode="HTML",
+        )
+        return
+
+    if await repo.is_message_reported(chat.id, target_msg.message_id):
+        await msg.reply_text("ℹ️ Yeh message pehle hi review ke liye bheja ja chuka hai.")
+        return
+
+    if reporter_id:
+        core.REPORT_USER_COOLDOWN[reporter_id] = now
+
+    report_id = uuid.uuid4().hex[:12]
+    target_id = target_msg.sender_chat.id if is_channel_sender else target_user.id
+    target_label = (
+        f"{target_msg.sender_chat.title or target_id} (Channel)"
+        if is_channel_sender
+        else (target_user.first_name or str(target_id))
     )
-    asyncio.create_task(send_log(context.bot, chat, admin, "reportspam", log_target, f"Learned: {phrase}"))
+
+    doc = {
+        "report_id": report_id,
+        "status": "pending",
+        "chat_id": chat.id,
+        "chat_title": chat.title or str(chat.id),
+        "message_id": target_msg.message_id,
+        "reporter_id": reporter_id,
+        "reporter_name": reporter_name,
+        "target_id": target_id,
+        "target_name": target_label,
+        "is_channel": is_channel_sender,
+        "text": text[:1000],
+        "suggested_phrase": "",
+        "ai_verdict": "Pending",
+        "created_at": now,
+    }
+    res = await repo.create_spam_report(doc)
+    if res == "duplicate":
+        await msg.reply_text("ℹ️ Yeh message pehle hi review queue mein hai.")
+        return
+    if res == "no_db":
+        await msg.reply_text("⚠️ MongoDB connected nahi hai — report abhi queue nahi ho sakta.")
+        return
+
+    status_msg = await msg.reply_text("🔎 Report AI review aur Owner Log Group mein bhej raha hoon...")
+
+    ai = await ai_review.review_spam_with_gemini(text)
+    phrase = ai["phrase"]
+    ai_source = "Gemini AI" if ai["source"] == "gemini" else "Local Fallback"
 
     try:
-        await target_msg.delete()
-    except TelegramError:
+        from vexena.db import mongo as mongo_mod
+        if mongo_mod.mongo_db is not None:
+            await mongo_mod.mongo_db.pending_spam_reports.update_one(
+                {"report_id": report_id},
+                {
+                    "$set": {
+                        "suggested_phrase": phrase,
+                        "ai_verdict": ai["verdict"],
+                        "ai_confidence": ai["confidence"],
+                        "ai_reason": ai["reason"],
+                        "ai_source": ai["source"],
+                    }
+                },
+            )
+    except Exception:
         pass
 
-    status = "aur MongoDB + <code>spam_words.txt</code> mein save kar liya!" if saved else "(pattern already known / updated!)"
-    await msg.reply_text(f"🧠 <b>Learned New Spam!</b> Message delete kar diya {status}", parse_mode="HTML")
+    g_info = (
+        "Channel"
+        if is_channel_sender
+        else f"<code>{core.get_global_score(target_user.id)}</code> ({core.get_trust_badge(core.get_global_score(target_user.id))})"
+    )
+    phrase_line = f"<code>{escape(phrase)}</code>" if phrase else "<i>None (Normal Chat / review manually)</i>"
+    conf_line = f" ({ai['confidence']}%)" if ai["source"] == "gemini" else ""
+
+    review_card = (
+        f"📥 <b>New Spam Report — Review Needed</b>\n"
+        f"• <b>ID:</b> <code>{report_id}</code>\n"
+        f"• <b>Group:</b> {escape(chat.title or str(chat.id))} (<code>{chat.id}</code>)\n"
+        f"• <b>Target:</b> {escape(target_label)} (<code>{target_id}</code>) · Global: {g_info}\n"
+        f"• <b>Reporter:</b> {escape(reporter_name)} (<code>{reporter_id}</code>)\n\n"
+        f"<b>AI Review ({ai_source}):</b> <code>{escape(ai['verdict'])}</code>{conf_line}\n"
+        f"• <b>Reason:</b> {escape(ai['reason'])}\n"
+        f"• <b>Suggested Phrase:</b> {phrase_line}\n\n"
+        f"<b>Message:</b>\n<blockquote>{escape(text[:600])}</blockquote>"
+    )
+
+    buttons = []
+    if phrase:
+        buttons.append([InlineKeyboardButton("✅ Approve Word", callback_data=f"srev_ok_{report_id}")])
+        if not is_channel_sender:
+            buttons.append([
+                InlineKeyboardButton("🚨 Approve + Penalty (-3)", callback_data=f"srev_pen_{report_id}")
+            ])
+    buttons.append([InlineKeyboardButton("❌ Deny", callback_data=f"srev_no_{report_id}")])
+
+    try:
+        await context.bot.send_message(
+            owner_log_id,
+            review_card,
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup(buttons),
+        )
+        try:
+            await status_msg.edit_text(
+                "✅ <b>Report sent for review!</b>\n"
+                f"• <b>Report ID:</b> <code>{report_id}</code>\n"
+                "<i>Owner / Bot Mods approve karenge tabhi yeh global spam list mein add hoga.</i>",
+                parse_mode="HTML",
+            )
+        except TelegramError:
+            pass
+    except TelegramError as e:
+        try:
+            await status_msg.edit_text(
+                f"⚠️ Report DB mein save ho gaya par Owner Log Group mein send nahi hua: {escape(e.message)}",
+                parse_mode="HTML",
+            )
+        except TelegramError:
+            pass
 
 
 async def spamwords_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -243,7 +432,7 @@ async def spamwords_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"🔍 <b>Spam Keywords Match ({len(matched)}):</b>\n"
             + "\n".join(lines)
             + extra
-            + "\n\n<i>Hatane ke liye: <code>/rmspamword &lt;exact phrase&gt;</code></i>",
+            + "\n\n<i>Hatane ke liye (Owner/Mods): <code>/rmspamword &lt;exact phrase&gt;</code></i>",
             parse_mode="HTML",
         )
         return
@@ -259,17 +448,65 @@ async def spamwords_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"🧾 <b>Global Spam Keywords ({total})</b> — Page <code>{page}/{total_pages}</code>:\n"
         + "\n".join(lines)
         + "\n\n<i>Page badlo: <code>/spamwords 2</code> | Search: <code>/spamwords &lt;word&gt;</code>\n"
-        + "Delete: <code>/rmspamword &lt;word&gt;</code></i>",
+        + "Delete (Owner/Mods only): <code>/rmspamword &lt;word&gt;</code></i>",
         parse_mode="HTML",
     )
 
 
 async def rmspamword_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not await is_group_admin(update):
+    """Global spam keyword deletion — sirf Bot Owner aur Bot Mods ke liye."""
+    if not await _require_bot_staff(update):
         return
-    msg, chat, admin = update.effective_message, update.effective_chat, update.effective_user
+    msg, chat, staff = update.effective_message, update.effective_chat, update.effective_user
     if not msg or not chat:
         return
+    if not context.args:
+        await msg.reply_text(
+            "Format: <code>/rmspamword &lt;word ya phrase&gt;</code>\n"
+            "<i>Exact spelling dekhne ke liye: <code>/spamwords &lt;search&gt;</code></i>",
+            parse_mode="HTML",
+        )
+        return
+
+    phrase = " ".join(context.args).strip().lower()
+    ram_rm, file_rm, mongo_rm = await core.remove_spam_phrase(phrase)
+    if not (ram_rm or file_rm or mongo_rm):
+        await msg.reply_text(
+            f"⚠️ <code>{escape(phrase)}</code> spam keywords list mein nahi mila.",
+            parse_mode="HTML",
+        )
+        return
+
+    sources = []
+    if ram_rm:
+        sources.append("RAM")
+    if file_rm:
+        sources.append("spam_words.txt")
+    if mongo_rm:
+        sources.append("MongoDB")
+    source_str = " + ".join(sources)
+
+    asyncio.create_task(repo.log_action(chat.id, staff.id, None, "rmspamword", f"{phrase} ({source_str})"))
+    if chat.type != "private":
+        asyncio.create_task(send_log(context.bot, chat, staff, "rmspamword", None, f"Removed: {phrase} ({source_str})"))
+    await msg.reply_text(
+        f"✅ <code>{escape(phrase)}</code> global spam list se hata diya gaya ({escape(source_str)}).\n"
+        f"<i>Ab total keywords: <code>{len(core.SCAM_KEYWORDS)}</code>.</i>",
+        parse_mode="HTML",
+    )
+
+
+async def trust_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat, msg = update.effective_chat, update.effective_message
+    if not msg or not chat:
+        return
+
+    has_text_mention = bool(msg.entities and any(e.type == "text_mention" and e.user for e in msg.entities))
+    if msg.reply_to_message or context.args or has_text_mention:
+        target_id, _, label, _, _ = await resolve_target(update, context)
+        if await send_target_error(msg, target_id, label, "Format: <code>/trust</code>, reply, <code>@username</code>, ya ID"):
+            return
+        if target_id in PROTECTED_IDS or target_id == chat.idurn
     if not context.args:
         await msg.reply_text(
             "Format: <code>/rmspamword &lt;word ya phrase&gt;</code>\n"
