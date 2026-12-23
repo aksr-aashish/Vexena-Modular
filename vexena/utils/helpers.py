@@ -1,5 +1,6 @@
 import asyncio
 import re
+import config
 from telegram import Update, User, ChatPermissions
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
@@ -9,6 +10,54 @@ CHANNEL_BOT_ID = 136817688
 TELEGRAM_SERVICE_ID = 777000
 
 _DURATION_RE = re.compile(r"^([1-9][0-9]*)([mhd]?)$", re.IGNORECASE)
+
+
+def get_bot_owner_id() -> int:
+    try:
+        return int(getattr(config, "BOT_OWNER_ID", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def get_bot_mod_ids() -> set[int]:
+    raw = getattr(config, "BOT_MOD_IDS", ()) or ()
+    mods: set[int] = set()
+    for item in raw:
+        try:
+            uid = int(item)
+            if uid > 0:
+                mods.add(uid)
+        except (TypeError, ValueError):
+            pass
+    return mods
+
+
+def get_owner_log_group_id() -> int:
+    try:
+        return int(getattr(config, "OWNER_LOG_GROUP_ID", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def get_gemini_api_key() -> str:
+    return str(getattr(config, "GEMINI_API_KEY", "") or "").strip()
+
+
+def get_gemini_model() -> str:
+    model = str(getattr(config, "GEMINI_MODEL", "gemini-2.5-flash") or "").strip()
+    return model or "gemini-2.5-flash"
+
+
+def is_bot_owner(user_id: int | None) -> bool:
+    owner_id = get_bot_owner_id()
+    return bool(user_id and owner_id and user_id == owner_id)
+
+
+def is_bot_staff(user_id: int | None) -> bool:
+    """Bot Owner ya BOT_MOD_IDS list mein hone par True return karta hai."""
+    if not user_id:
+        return False
+    return is_bot_owner(user_id) or user_id in get_bot_mod_ids()
 
 
 def parse_duration(raw: str) -> int | None:
