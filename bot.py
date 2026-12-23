@@ -14,6 +14,7 @@ from vexena.modules.notes import load_notes_filters_cache
 from vexena.modules.locks import load_rules_locks_cache
 from vexena.modules.logs import load_logs_cache
 from vexena.modules.blacklist import load_blacklist_cache
+from vexena.modules.basic import load_pending_reminders
 import vexena.modules
 
 logging.basicConfig(
@@ -28,7 +29,7 @@ logger = logging.getLogger("vexena")
 
 
 async def post_init(app: Application):
-    """Bot start hote hi databases connect karta hai aur saara RAM cache load karta hai."""
+    """Bot start hote hi databases connect karta hai aur saara RAM cache + reminders load karta hai."""
     await init_databases()
     await load_db_cache()
     await load_afk_cache()
@@ -37,17 +38,16 @@ async def post_init(app: Application):
     await load_rules_locks_cache()
     await load_logs_cache()
     await load_blacklist_cache()
-    logger.info("✦ Vexena online (Databases + Cache synced)")
+    await load_pending_reminders(app)
+    logger.info("✦ Vexena online (Databases + Cache + Reminders synced)")
 
 
 async def post_shutdown(app: Application):
-    """Bot band hone par DB connections cleanly close karta hai."""
     await close_databases()
     logger.info("✦ Vexena shutdown complete")
 
 
 async def global_error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
-    """Short network drops aur timeouts ko quietly handle karta hai."""
     if isinstance(context.error, (NetworkError, TimedOut)):
         logger.warning(f"Network blip: {context.error}")
         return
@@ -55,7 +55,6 @@ async def global_error_handler(update: object, context: ContextTypes.DEFAULT_TYP
 
 
 def load_all_modules(app: Application):
-    """vexena/modules/ ke andar saare modules ko auto-register karta hai."""
     loaded = []
     for _, module_name, is_pkg in pkgutil.iter_modules(vexena.modules.__path__):
         if is_pkg or module_name.startswith("_"):
@@ -72,6 +71,9 @@ def load_all_modules(app: Application):
 
 
 def main():
+    if not BOT_TOKEN:
+        raise ValueError("BOT_TOKEN .env file mein set nahi hai!")
+
     app = (
         Application.builder()
         .token(BOT_TOKEN)
@@ -84,7 +86,7 @@ def main():
     load_all_modules(app)
     app.add_error_handler(global_error_handler)
 
-    logger.info("✦ Starting Vexena (Phase 2 — Full DB Mode)...")
+    logger.info("✦ Starting Vexena (Full DB Mode)...")
     app.run_polling(
         allowed_updates=Update.ALL_TYPES,
         drop_pending_updates=True,
