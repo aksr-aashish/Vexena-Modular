@@ -6,10 +6,10 @@ pg_pool: asyncpg.Pool | None = None
 
 
 async def connect_postgres():
-    """Aiven PostgreSQL se SSL pool connect karta hai aur tables auto-create karta hai."""
+    """Aiven PostgreSQL se SSL pool connect karta hai aur saari tables auto-create karta hai."""
     global pg_pool
     if not POSTGRES_URL:
-        raise ValueError("POSTGRES_URL config.py mein set nahi hai!")
+        raise ValueError("POSTGRES_URL .env mein set nahi hai!")
 
     ssl_ctx = ssl.create_default_context()
     ssl_ctx.check_hostname = False
@@ -32,6 +32,17 @@ async def connect_postgres():
                 raid_cooldown_until DOUBLE PRECISION DEFAULT 0,
                 whitelist TEXT[] DEFAULT '{}'
             );
+        """)
+        await conn.execute("""
+            ALTER TABLE groups
+            ADD COLUMN IF NOT EXISTS welcome_enabled BOOLEAN DEFAULT TRUE,
+            ADD COLUMN IF NOT EXISTS welcome_text TEXT,
+            ADD COLUMN IF NOT EXISTS goodbye_enabled BOOLEAN DEFAULT FALSE,
+            ADD COLUMN IF NOT EXISTS goodbye_text TEXT,
+            ADD COLUMN IF NOT EXISTS rules TEXT,
+            ADD COLUMN IF NOT EXISTS locks TEXT[] DEFAULT '{}',
+            ADD COLUMN IF NOT EXISTS log_channel_id BIGINT,
+            ADD COLUMN IF NOT EXISTS blacklist TEXT[] DEFAULT '{}';
         """)
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS warns (
@@ -69,8 +80,35 @@ async def connect_postgres():
                 remind_at DOUBLE PRECISION NOT NULL
             );
         """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS notes (
+                chat_id BIGINT NOT NULL,
+                note_name TEXT NOT NULL,
+                content TEXT NOT NULL,
+                PRIMARY KEY (chat_id, note_name)
+            );
+        """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS filters (
+                chat_id BIGINT NOT NULL,
+                keyword TEXT NOT NULL,
+                reply_text TEXT NOT NULL,
+                PRIMARY KEY (chat_id, keyword)
+            );
+        """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                user_id BIGINT PRIMARY KEY,
+                username TEXT,
+                first_name TEXT,
+                updated_at TIMESTAMPTZ DEFAULT NOW()
+            );
+        """)
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_users_username ON users (LOWER(username))"
+        )
 
-    print("✦ Aiven PostgreSQL connected & tables ready!")
+    print("✦ Aiven PostgreSQL connected & all tables ready!")
     return pg_pool
 
 
