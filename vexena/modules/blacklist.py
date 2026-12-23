@@ -4,8 +4,14 @@ from collections import defaultdict
 from html import escape
 from telegram import Update
 from telegram.error import TelegramError
-from telegram.ext import Application, CommandHandler, MessageHandler, ContextTypes, filters
-from vexena.utils.helpers import is_admin, is_group_admin
+from telegram.ext import Application, ApplicationHandlerStop, CommandHandler, MessageHandler, ContextTypes, filters
+from vexena.utils.helpers import (
+    is_admin,
+    is_group_admin,
+    is_anon_admin_message,
+    CHANNEL_BOT_ID,
+    TELEGRAM_SERVICE_ID,
+)
 from vexena.db import repo
 from vexena.modules.logs import send_log
 
@@ -122,7 +128,10 @@ async def clearblacklist_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 async def blacklist_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg, chat, user = update.effective_message, update.effective_chat, update.effective_user
-    if not msg or not chat or not user or user.is_bot:
+    if not msg or not chat:
+        return
+    # Normal bots skip, par Channel_Bot (136817688) ko check karo
+    if user and user.is_bot and user.id != CHANNEL_BOT_ID:
         return
 
     words = BLACKLIST_CACHE.get(chat.id)
@@ -133,23 +142,33 @@ async def blacklist_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not content:
         return
 
+    # Hindi aur symbol-prefixed words ke liye (?<!\w)...(?!\w) boundary
     matched_word = next(
-        (phrase for phrase in words if re.search(rf"\b{re.escape(phrase)}\b", content)),
+        (phrase for phrase in words if re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", content)),
         None,
     )
     if not matched_word:
         return
 
-    # Anonymous admin & linked channel auto-forwards bypass
-    if msg.sender_chat and (
-        msg.sender_chat.id == chat.id or getattr(msg, "is_automatic_forward", False)
-    ):
+    if is_anon_admin_message(update) or getattr(msg, "is_automatic_forward", False):
         return
-    if await is_admin(update):
+    if user and user.id == TELEGRAM_SERVICE_ID:
+        return
+
+    is_channel_sender = bool(msg.sender_chat and msg.sender_chat.id != chat.id)
+    if not is_channel_sender and user and await is_admin(update):
         return
 
     try:
         await msg.delete()
+    except TelegramError:
+        return
+
+    if is_channel_sender:
+        ch = msg.sender_chat
+        details = f"Matched: {matched_word} (Channel: {ch.title or ch.id})"
+        asyncio.create_task(send_log(context.bot, chat, "Blacklist System", "blacklist_delete", None, details))
+    else:
         asyncio.create_task(
             send_log(
                 context.bot,
@@ -160,8 +179,7 @@ async def blacklist_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"Matched: {matched_word}",
             )
         )
-    except TelegramError:
-        pass
+    raise ApplicationHandlerStop
 
 
 def register_handlers(app: Application):
@@ -174,5 +192,5 @@ def register_handlers(app: Application):
             filters.ChatType.GROUPS & (filters.TEXT | filters.CAPTION) & ~filters.COMMAND,
             blacklist_watcher,
         ),
-        group=7,
+        group=5,
     )
