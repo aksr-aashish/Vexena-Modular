@@ -9,7 +9,7 @@ async def connect_postgres():
     """Aiven PostgreSQL se SSL pool connect karta hai aur saari tables auto-create karta hai."""
     global pg_pool
     if not POSTGRES_URL:
-        raise ValueError("POSTGRES_URL .env mein set nahi hai!")
+        raise ValueError("POSTGRES_URL set nahi hai!")
 
     ssl_ctx = ssl.create_default_context()
     ssl_ctx.check_hostname = False
@@ -42,7 +42,8 @@ async def connect_postgres():
             ADD COLUMN IF NOT EXISTS rules TEXT,
             ADD COLUMN IF NOT EXISTS locks TEXT[] DEFAULT '{}',
             ADD COLUMN IF NOT EXISTS log_channel_id BIGINT,
-            ADD COLUMN IF NOT EXISTS blacklist TEXT[] DEFAULT '{}';
+            ADD COLUMN IF NOT EXISTS blacklist TEXT[] DEFAULT '{}',
+            ADD COLUMN IF NOT EXISTS approved_users BIGINT[] DEFAULT '{}';
         """)
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS warns (
