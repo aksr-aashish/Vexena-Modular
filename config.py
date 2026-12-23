@@ -18,7 +18,6 @@
 #MONGO_URI = (
 #    "mongodb+srv://aashish:aashish"
  #   "@jdmv.yrs1w.mongodb.net/?retryWrites=true&w=majority"
-)
 import os
 from pathlib import Path
 
