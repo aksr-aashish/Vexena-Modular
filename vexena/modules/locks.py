@@ -1,47 +1,26 @@
+import asyncio
 from collections import defaultdict
 from html import escape
 from telegram import Update
 from telegram.error import TelegramError
 from telegram.ext import Application, CommandHandler, MessageHandler, ContextTypes, filters
-from vexena.utils.helpers import is_admin
+from vexena.utils.helpers import is_admin, is_group_admin
 from vexena.db import repo
+from vexena.modules.logs import send_log
 
 # In-memory Write-Through Cache
 RULES_CACHE: dict[int, str] = {}
 LOCKS_CACHE: dict[int, set[str]] = defaultdict(set)
 
 VALID_LOCKS = {
-    "sticker",
-    "gif",
-    "photo",
-    "video",
-    "document",
-    "audio",
-    "voice",
-    "forward",
-    "url",
-    "media",
-    "all",
+    "sticker", "gif", "photo", "video", "document",
+    "audio", "voice", "forward", "url", "media", "all",
 }
 
 
-async def _is_group_admin(update: Update) -> bool:
-    if not update.effective_chat or update.effective_chat.type == "private":
-        await update.message.reply_text(
-            "Yeh command sirf <b>Groups</b> mein kaam karta hai.", parse_mode="HTML"
-        )
-        return False
-
-    if update.effective_message and update.effective_message.sender_chat:
-        if update.effective_message.sender_chat.id == update.effective_chat.id:
-            return True
-
-    if not await is_admin(update):
-        await update.message.reply_text(
-            "⚠️ Sirf <b>Group Admins</b> yeh command use kar sakte hain.", parse_mode="HTML"
-        )
-        return False
-    return True
+def _normalize_lock(arg: str) -> str:
+    low = arg.strip().lower()
+    return low if low in ("all", "media") else low.rstrip("s")
 
 
 async def load_rules_locks_cache():
@@ -67,129 +46,134 @@ async def load_rules_locks_cache():
 # ---------------- RULES COMMANDS ----------------
 
 async def setrules_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not await _is_group_admin(update):
+    if not await is_group_admin(update):
+        return
+    msg, chat, admin = update.effective_message, update.effective_chat, update.effective_user
+    if not msg or not chat:
         return
 
-    msg = update.effective_message
     text = ""
-    if msg and msg.reply_to_message and (msg.reply_to_message.text or msg.reply_to_message.caption):
+    if msg.reply_to_message and (msg.reply_to_message.text or msg.reply_to_message.caption):
         text = (msg.reply_to_message.text or msg.reply_to_message.caption).strip()
-    elif msg and msg.text:
+    elif msg.text:
         parts = msg.text.split(None, 1)
         if len(parts) > 1:
             text = parts[1].strip()
 
     if not text:
-        await update.message.reply_text(
+        await msg.reply_text(
             "Format: <code>/setrules 1. No spam...</code>\n"
             "(Ya kisi message par reply karke <code>/setrules</code> likho)",
             parse_mode="HTML",
         )
         return
 
-    chat_id = update.effective_chat.id
-    RULES_CACHE[chat_id] = text
+    RULES_CACHE[chat.id] = text
     try:
-        await repo.save_rules(chat_id, text)
-        await update.message.reply_text("✅ Group rules save ho gaye (DB synced).")
+        await repo.save_rules(chat.id, text)
+        asyncio.create_task(send_log(context.bot, chat, admin, "setrules", None, "Group rules updated"))
+        await msg.reply_text("✅ Group rules save ho gaye (DB synced).")
     except Exception as e:
-        await update.message.reply_text(
+        await msg.reply_text(
             f"Rules RAM mein saved hain, DB error: {escape(str(e))}", parse_mode="HTML"
         )
 
 
 async def rules_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat = update.effective_chat
-    if not chat or chat.type == "private":
-        await update.message.reply_text("Yeh command sirf groups mein kaam karta hai.")
+    msg, chat = update.effective_message, update.effective_chat
+    if not msg or not chat or chat.type == "private":
+        if msg:
+            await msg.reply_text("Yeh command sirf groups mein kaam karta hai.")
         return
 
     rules = RULES_CACHE.get(chat.id)
     if not rules:
-        await update.message.reply_text("Is group mein abhi koi rules set nahi hain.")
+        await msg.reply_text("Is group mein abhi koi rules set nahi hain.")
         return
 
-    title = escape(chat.title or "Group")
-    await update.message.reply_text(
-        f"📜 <b>{title} — Rules:</b>\n\n{escape(rules)}",
+    await msg.reply_text(
+        f"📜 <b>{escape(chat.title or 'Group')} — Rules:</b>\n\n{escape(rules)}",
         parse_mode="HTML",
     )
 
 
 async def clearrules_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not await _is_group_admin(update):
+    if not await is_group_admin(update):
+        return
+    msg, chat, admin = update.effective_message, update.effective_chat, update.effective_user
+    if not msg or not chat:
         return
 
-    chat_id = update.effective_chat.id
-    RULES_CACHE.pop(chat_id, None)
-    await repo.save_rules(chat_id, None)
-    await update.message.reply_text("🗑 Group rules clear kar diye gaye.")
+    RULES_CACHE.pop(chat.id, None)
+    await repo.save_rules(chat.id, None)
+    asyncio.create_task(send_log(context.bot, chat, admin, "clearrules", None, "Group rules cleared"))
+    await msg.reply_text("🗑 Group rules clear kar diye gaye.")
 
 
 # ---------------- LOCKS COMMANDS ----------------
 
 async def lock_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not await _is_group_admin(update):
+    if not await is_group_admin(update):
+        return
+    msg, chat, admin = update.effective_message, update.effective_chat, update.effective_user
+    if not msg or not chat:
         return
 
     if not context.args:
-        await update.message.reply_text(
+        await msg.reply_text(
             "Format: <code>/lock sticker</code> (ya <code>/locktypes</code> dekho)",
             parse_mode="HTML",
         )
         return
 
-    chat_id = update.effective_chat.id
-    added = []
-    invalid = []
-
+    added, invalid = [], []
     for arg in context.args:
-        lock_type = arg.strip().lower().rstrip("s") if arg.lower() not in ("all", "media") else arg.lower()
+        lock_type = _normalize_lock(arg)
         if lock_type in VALID_LOCKS:
-            LOCKS_CACHE[chat_id].add(lock_type)
+            LOCKS_CACHE[chat.id].add(lock_type)
             added.append(lock_type)
         else:
             invalid.append(arg)
 
     if added:
-        await repo.save_locks(chat_id, sorted(LOCKS_CACHE[chat_id]))
+        await repo.save_locks(chat.id, sorted(LOCKS_CACHE[chat.id]))
+        asyncio.create_task(
+            send_log(context.bot, chat, admin, "lock", None, f"Locked: {', '.join(added)}")
+        )
 
     reply_parts = []
     if added:
-        items = ", ".join(f"<code>{escape(x)}</code>" for x in added)
-        reply_parts.append(f"🔒 Locked: {items} (DB synced)")
+        reply_parts.append(f"🔒 Locked: {', '.join(f'<code>{escape(x)}</code>' for x in added)} (DB synced)")
     if invalid:
-        items = ", ".join(f"<code>{escape(x)}</code>" for x in invalid)
-        reply_parts.append(f"⚠️ Invalid type: {items}")
-
-    await update.message.reply_text("\n".join(reply_parts), parse_mode="HTML")
+        reply_parts.append(f"⚠️ Invalid type: {', '.join(f'<code>{escape(x)}</code>' for x in invalid)}")
+    await msg.reply_text("\n".join(reply_parts), parse_mode="HTML")
 
 
 async def unlock_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not await _is_group_admin(update):
+    if not await is_group_admin(update):
+        return
+    msg, chat, admin = update.effective_message, update.effective_chat, update.effective_user
+    if not msg or not chat:
         return
 
     if not context.args:
-        await update.message.reply_text(
+        await msg.reply_text(
             "Format: <code>/unlock sticker</code> ya <code>/unlock all</code>",
             parse_mode="HTML",
         )
         return
 
-    chat_id = update.effective_chat.id
-    current = LOCKS_CACHE.get(chat_id, set())
-
+    current = LOCKS_CACHE.get(chat.id, set())
     if context.args[0].strip().lower() == "all":
-        LOCKS_CACHE[chat_id].clear()
-        await repo.save_locks(chat_id, [])
-        await update.message.reply_text("🔓 Saare locks hata diye gaye (DB synced).")
+        LOCKS_CACHE[chat.id].clear()
+        await repo.save_locks(chat.id, [])
+        asyncio.create_task(send_log(context.bot, chat, admin, "unlock", None, "Unlocked all"))
+        await msg.reply_text("🔓 Saare locks hata diye gaye (DB synced).")
         return
 
-    removed = []
-    not_found = []
-
+    removed, not_found = [], []
     for arg in context.args:
-        lock_type = arg.strip().lower().rstrip("s") if arg.lower() != "media" else "media"
+        lock_type = _normalize_lock(arg)
         if lock_type in current:
             current.remove(lock_type)
             removed.append(lock_type)
@@ -197,40 +181,41 @@ async def unlock_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             not_found.append(arg)
 
     if removed:
-        await repo.save_locks(chat_id, sorted(current))
+        await repo.save_locks(chat.id, sorted(current))
+        asyncio.create_task(
+            send_log(context.bot, chat, admin, "unlock", None, f"Unlocked: {', '.join(removed)}")
+        )
 
     reply_parts = []
     if removed:
-        items = ", ".join(f"<code>{escape(x)}</code>" for x in removed)
-        reply_parts.append(f"🔓 Unlocked: {items}")
+        reply_parts.append(f"🔓 Unlocked: {', '.join(f'<code>{escape(x)}</code>' for x in removed)}")
     if not_found:
-        items = ", ".join(f"<code>{escape(x)}</code>" for x in not_found)
-        reply_parts.append(f"ℹ️ Locked nahi tha: {items}")
-
-    await update.message.reply_text("\n".join(reply_parts), parse_mode="HTML")
+        reply_parts.append(f"ℹ️ Locked nahi tha: {', '.join(f'<code>{escape(x)}</code>' for x in not_found)}")
+    await msg.reply_text("\n".join(reply_parts), parse_mode="HTML")
 
 
 async def locks_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat = update.effective_chat
-    if not chat or chat.type == "private":
-        await update.message.reply_text("Yeh command sirf groups mein kaam karta hai.")
+    msg, chat = update.effective_message, update.effective_chat
+    if not msg or not chat or chat.type == "private":
+        if msg:
+            await msg.reply_text("Yeh command sirf groups mein kaam karta hai.")
         return
 
     active = sorted(LOCKS_CACHE.get(chat.id, set()))
     if not active:
-        await update.message.reply_text("Is group mein abhi koi lock active nahi hai.")
+        await msg.reply_text("Is group mein abhi koi lock active nahi hai.")
         return
 
     items = "\n".join(f"• <code>{escape(x)}</code>" for x in active)
-    await update.message.reply_text(
-        f"🔒 <b>Active Locks ({len(active)}):</b>\n{items}",
-        parse_mode="HTML",
-    )
+    await msg.reply_text(f"🔒 <b>Active Locks ({len(active)}):</b>\n{items}", parse_mode="HTML")
 
 
 async def locktypes_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg = update.effective_message
+    if not msg:
+        return
     items = ", ".join(f"<code>{x}</code>" for x in sorted(VALID_LOCKS))
-    await update.message.reply_text(
+    await msg.reply_text(
         f"🔐 <b>Available Lock Types:</b>\n{items}\n\n"
         f"Example: <code>/lock sticker gif</code>",
         parse_mode="HTML",
@@ -239,40 +224,41 @@ async def locktypes_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 # ---------------- LOCK WATCHER ----------------
 
-def _is_message_locked(msg, active_locks: set[str]) -> bool:
+def _get_locked_type(msg, active_locks: set[str]) -> str | None:
     if "all" in active_locks:
-        return True
+        return "all"
     if "sticker" in active_locks and msg.sticker:
-        return True
+        return "sticker"
     if "gif" in active_locks and msg.animation:
-        return True
+        return "gif"
     if "photo" in active_locks and msg.photo:
-        return True
+        return "photo"
     if "video" in active_locks and (msg.video or msg.video_note):
-        return True
+        return "video"
     if "document" in active_locks and msg.document:
-        return True
+        return "document"
     if "audio" in active_locks and msg.audio:
-        return True
+        return "audio"
     if "voice" in active_locks and msg.voice:
-        return True
+        return "voice"
     if "media" in active_locks and any([
-        msg.photo, msg.video, msg.video_note, msg.audio, msg.voice, msg.document, msg.animation, msg.sticker
+        msg.photo, msg.video, msg.video_note, msg.audio,
+        msg.voice, msg.document, msg.animation, msg.sticker,
     ]):
-        return True
-    if "forward" in active_locks and (getattr(msg, "forward_origin", None) or getattr(msg, "forward_date", None)):
-        return True
+        return "media"
+    if "forward" in active_locks and (
+        getattr(msg, "forward_origin", None) or getattr(msg, "forward_date", None)
+    ):
+        return "forward"
     if "url" in active_locks:
         entities = (msg.entities or ()) + (msg.caption_entities or ())
         if any(e.type in ("url", "text_link") for e in entities):
-            return True
-    return False
+            return "url"
+    return None
 
 
 async def lock_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    msg = update.effective_message
-    chat = update.effective_chat
-    user = update.effective_user
+    msg, chat, user = update.effective_message, update.effective_chat, update.effective_user
     if not msg or not chat or not user or user.is_bot:
         return
 
@@ -280,18 +266,23 @@ async def lock_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not active_locks:
         return
 
-    # Pehle message type check karo taaki normal text par admin API call na ho
-    if not _is_message_locked(msg, active_locks):
+    matched = _get_locked_type(msg, active_locks)
+    if not matched:
         return
 
-    # Anonymous admin / Group admins ko skip karo
-    if msg.sender_chat and msg.sender_chat.id == chat.id:
+    # Anonymous admin & linked channel auto-forwards bypass
+    if msg.sender_chat and (
+        msg.sender_chat.id == chat.id or getattr(msg, "is_automatic_forward", False)
+    ):
         return
     if await is_admin(update):
         return
 
     try:
         await msg.delete()
+        asyncio.create_task(
+            send_log(context.bot, chat, "Lock System", "lock_delete", user, f"Locked type: {matched}")
+        )
     except TelegramError:
         pass
 

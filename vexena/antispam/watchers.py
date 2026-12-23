@@ -1,0 +1,243 @@
+import asyncio
+import re
+import time
+from datetime import timedelta
+from html import escape
+from telegram import Update, ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.error import TelegramError
+from telegram.ext import ContextTypes
+from vexena.db import repo
+from vexena.modules.logs import send_log
+from vexena.antispam import core
+
+
+async def raid_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg, chat = update.effective_message, update.effective_chat
+    if not msg or not chat or not msg.new_chat_members or not core.is_enabled(chat.id):
+        return
+
+    now = time.time()
+    for member in msg.new_chat_members:
+        if not member.is_bot and core.USER_TRUST.get((chat.id, member.id), 0) <= core.WATCHLIST_THRESHOLD:
+            await core.notify_admins_watchlist(context.bot, chat, member, "Watchlist user rejoined group")
+
+    if (
+        now < core.RAID_COOLDOWN_UNTIL.get(chat.id, 0)
+        or now < core.RAID_LOCK_UNTIL.get(chat.id, 0)
+        or core.RAID_PROMPT_OPEN.get(chat.id, False)
+    ):
+        return
+
+    joins = core.JOIN_TRACKER[chat.id]
+    for _ in msg.new_chat_members:
+        joins.append(now)
+
+    if len(joins) >= core.RAID_JOIN_LIMIT and (now - joins[0]) <= core.RAID_WINDOW:
+        joins.clear()
+        core.RAID_PROMPT_OPEN[chat.id] = True
+        asyncio.create_task(
+            send_log(
+                context.bot,
+                chat,
+                core.SYSTEM_ACTOR,
+                "raid_alert",
+                None,
+                f"{core.RAID_JOIN_LIMIT}+ joins in {int(core.RAID_WINDOW)}s — awaiting admin decision",
+            )
+        )
+        keyboard = InlineKeyboardMarkup([[
+            InlineKeyboardButton("✅ Haan, Lock Karo (5m)", callback_data=f"raid_yes_{chat.id}"),
+            InlineKeyboardButton("❌ Nahi, Ignore Karo", callback_data=f"raid_no_{chat.id}"),
+        ]])
+        try:
+            await chat.send_message(
+                "🚨 <b>Possible Raid Detected!</b>\n"
+                "10 second mein <b>5+ naye users</b> join hue hain.\n\n"
+                "Owner / Admin batao: Kya <b>Raid Shield (5 min lockdown)</b> enable karein?",
+                parse_mode="HTML",
+                reply_markup=keyboard,
+            )
+        except TelegramError:
+            core.RAID_PROMPT_OPEN[chat.id] = False
+
+
+async def raid_permission_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if not query or not query.message or not query.data:
+        return
+    user, chat = query.from_user, query.message.chat
+    try:
+        member = await chat.get_member(user.id)
+        if member.status not in ("administrator", "creator"):
+            await query.answer("Sirf Owner ya Admin yeh button daba sakte hain!", show_alert=True)
+            return
+    except TelegramError:
+        await query.answer("Permission check fail hui.", show_alert=True)
+        return
+
+    await query.answer()
+    core.RAID_PROMPT_OPEN[chat.id] = False
+    now = time.time()
+    safe_name = escape(user.first_name or "Admin")
+
+    if query.data.startswith("raid_yes_"):
+        core.RAID_LOCK_UNTIL[chat.id] = now + 300
+        core.RAID_COOLDOWN_UNTIL[chat.id] = 0
+        asyncio.create_task(repo.save_raid_state(chat.id, core.RAID_LOCK_UNTIL[chat.id], 0))
+        asyncio.create_task(repo.log_action(chat.id, user.id, None, "raid_lock", "Enabled 5m"))
+        asyncio.create_task(send_log(context.bot, chat, user, "raid_lock", None, "Raid Shield enabled (5m)"))
+        await query.edit_message_text(
+            f"🛡 <b>Raid Shield ON</b> ({safe_name} ne approve kiya).\n"
+            "Group agle <b>5 minute</b> ke liye locked hai (sirf admins message kar sakte hain).\n"
+            "Pehle kholne ke liye: <code>/antispam unlock</code>",
+            parse_mode="HTML",
+        )
+    elif query.data.startswith("raid_no_"):
+        core.RAID_LOCK_UNTIL[chat.id] = 0
+        core.RAID_COOLDOWN_UNTIL[chat.id] = now + core.RAID_COOLDOWN_SECS
+        core.JOIN_TRACKER[chat.id].clear()
+        asyncio.create_task(repo.save_raid_state(chat.id, 0, core.RAID_COOLDOWN_UNTIL[chat.id]))
+        asyncio.create_task(repo.log_action(chat.id, user.id, None, "raid_ignore", "Cooldown 5m"))
+        asyncio.create_task(send_log(context.bot, chat, user, "raid_ignore", None, "Ignored (5m cooldown)"))
+        await query.edit_message_text(
+            f"Ignored by <b>{safe_name}</b>.\n"
+            "Load kam rakhne ke liye agle <b>5 minute</b> tak join-scanning band rahegi.",
+            parse_mode="HTML",
+        )
+
+
+async def watchlist_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if not query or not query.message or not query.data:
+        return
+    admin_user, chat = query.from_user, query.message.chat
+    try:
+        member = await chat.get_member(admin_user.id)
+        if member.status not in ("administrator", "creator"):
+            await query.answer("Sirf Owner ya Admin yeh action le sakte hain!", show_alert=True)
+            return
+    except TelegramError:
+        await query.answer("Permission check fail hui.", show_alert=True)
+        return
+
+    parts = query.data.split("_")
+    if len(parts) != 3 or not (parts[2].isascii() and parts[2].isdigit()):
+        await query.answer("Invalid action.", show_alert=True)
+        return
+
+    await query.answer()
+    action, target_id = parts[1], int(parts[2])
+    key = (chat.id, target_id)
+    core.WATCHLIST_PROMPT_OPEN[key] = False
+    cooldown_until = time.time() + core.WATCHLIST_COOLDOWN_SECS
+    core.WATCHLIST_COOLDOWN[key] = cooldown_until
+    asyncio.create_task(repo.save_user_trust(chat.id, target_id, core.USER_TRUST[key], cooldown_until))
+    safe_admin = escape(admin_user.first_name or "Admin")
+
+    if action == "mute":
+        try:
+            await chat.restrict_member(
+                target_id, ChatPermissions(can_send_messages=False), until_date=timedelta(minutes=30)
+            )
+            asyncio.create_task(repo.log_action(chat.id, admin_user.id, target_id, "mute", "Watchlist mute 30m"))
+            asyncio.create_task(send_log(context.bot, chat, admin_user, "mute", target_id, "Watchlist mute (30m)"))
+            await query.edit_message_text(
+                f"🔇 User <code>{target_id}</code> ko <b>{safe_admin}</b> ne 30 min ke liye mute kar diya.",
+                parse_mode="HTML",
+            )
+        except TelegramError as e:
+            await query.edit_message_text(f"Mute nahi ho paya: {escape(e.message)}", parse_mode="HTML")
+    elif action == "ign":
+        asyncio.create_task(
+            send_log(context.bot, chat, admin_user, "watchlist_ignore", target_id, "Ignored (10m alert cooldown)")
+        )
+        await query.edit_message_text(
+            f"✅ Ignored by <b>{safe_admin}</b> (agle 10 min is user ka alert nahi aayega).",
+            parse_mode="HTML",
+        )
+
+
+async def spam_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg, user, chat = update.effective_message, update.effective_user, update.effective_chat
+    if not msg or not user or not chat or chat.type == "private" or not core.is_enabled(chat.id):
+        return
+
+    # Anonymous Admin & linked channel auto-forwards bypass
+    if msg.sender_chat and (msg.sender_chat.id == chat.id or getattr(msg, "is_automatic_forward", False)):
+        return
+
+    admin_ids, _ = await core.get_cached_admins(chat)
+    if user.id in admin_ids:
+        return
+
+    now = time.time()
+    if now < core.RAID_LOCK_UNTIL.get(chat.id, 0):
+        try:
+            await msg.delete()
+        except TelegramError:
+            pass
+        return
+
+    text = (msg.text or msg.caption or "").strip()
+    key = (chat.id, user.id)
+    if len(core.FLOOD_TRACKER) > core.MAX_TRACKER_SIZE:
+        core.FLOOD_TRACKER.clear()
+    if len(core.DUP_TRACKER) > core.MAX_TRACKER_SIZE:
+        core.DUP_TRACKER.clear()
+
+    history = core.FLOOD_TRACKER[key]
+    history.append(now)
+    if len(history) >= core.FLOOD_LIMIT and (now - history[0]) <= core.FLOOD_WINDOW:
+        history.clear()
+        await core.apply_penalty(context.bot, chat, user, msg, key, 3, "flooding")
+        return
+
+    if not text:
+        return
+
+    sample_text = text[:500]
+    clean_text = core.normalize_text(sample_text)
+    compact_text = re.sub(r"\s+", "", clean_text)
+
+    wl = core.WHITELIST.get(chat.id)
+    if wl and any(w in clean_text for w in wl):
+        core.USER_TRUST[key] += 1
+        return
+
+    if core.has_hidden_link(msg) or core.LINK_PATTERN.search(clean_text) or core.LINK_PATTERN.search(compact_text):
+        await core.apply_penalty(context.bot, chat, user, msg, key, 2, "unauthorized/hidden link")
+        return
+
+    dup = core.DUP_TRACKER.get(key)
+    if dup and dup["text"] == clean_text:
+        dup["count"] += 1
+        if dup["count"] >= core.DUP_LIMIT:
+            await core.apply_penalty(context.bot, chat, user, msg, key, 2, "duplicate spam")
+            return
+    else:
+        core.DUP_TRACKER[key] = {"text": clean_text, "count": 1}
+
+    if core.is_caps_spam(sample_text):
+        await core.apply_penalty(context.bot, chat, user, msg, key, 1, "excessive CAPS spam")
+        return
+
+    if core.is_emoji_bomb(sample_text):
+        await core.apply_penalty(context.bot, chat, user, msg, key, 1, "emoji bomb spam")
+        return
+
+    if core.KW_PATTERN and core.KW_PATTERN.search(clean_text):
+        words = core.extract_words(clean_text)
+        core.LEARNED_SPAM_SETS.append(words)
+        asyncio.create_task(repo.save_learned_pattern(words))
+        await core.apply_penalty(context.bot, chat, user, msg, key, 3, "suspected spam keyword")
+        return
+
+    if core.is_similar_to_learned_spam(clean_text):
+        await core.apply_penalty(context.bot, chat, user, msg, key, 2, "matched learned spam pattern")
+        return
+
+    if core.USER_TRUST[key] <= core.WATCHLIST_THRESHOLD:
+        await core.notify_admins_watchlist(context.bot, chat, user, "Watchlist user sent a message")
+        return
+
+    core.USER_TRUST[key] += 1
