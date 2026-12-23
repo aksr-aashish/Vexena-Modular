@@ -22,6 +22,7 @@ from .users import (
     ensure_users_table,
     upsert_user,
     get_user_id_by_username,
+    get_user_by_id,
 )
 from .warns import (
     get_warns,
@@ -30,6 +31,9 @@ from .warns import (
     set_afk,
     remove_afk,
     get_all_afk,
+    add_reminder,
+    get_pending_reminders,
+    delete_reminder,
 )
 from .notes import (
     ensure_notes_filters_tables,
@@ -70,12 +74,16 @@ __all__ = [
     "ensure_users_table",
     "upsert_user",
     "get_user_id_by_username",
+    "get_user_by_id",
     "get_warns",
     "add_warn",
     "reset_warns",
     "set_afk",
     "remove_afk",
     "get_all_afk",
+    "add_reminder",
+    "get_pending_reminders",
+    "delete_reminder",
     "ensure_notes_filters_tables",
     "fetch_all_notes",
     "save_note",
