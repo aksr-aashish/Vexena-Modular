@@ -523,3 +523,56 @@ async def log_action(
         "reason": reason,
         "timestamp": time.time(),
     })
+
+
+# ---------------- USERS (POSTGRES) ----------------
+
+async def ensure_users_table():
+    if not pg_mod.pg_pool:
+        return
+    async with pg_mod.pg_pool.acquire() as conn:
+        await conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                user_id BIGINT PRIMARY KEY,
+                username TEXT,
+                first_name TEXT,
+                updated_at TIMESTAMPTZ DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_users_username ON users (LOWER(username));
+            """
+        )
+
+
+async def upsert_user(user_id: int, username: str | None, first_name: str = ""):
+    if not pg_mod.pg_pool:
+        return
+    await ensure_users_table()
+    clean_username = username.lstrip("@").lower() if username else None
+    async with pg_mod.pg_pool.acquire() as conn:
+        await conn.execute(
+            """
+            INSERT INTO users (user_id, username, first_name, updated_at)
+            VALUES ($1, $2, $3, NOW())
+            ON CONFLICT (user_id) DO UPDATE
+            SET username = EXCLUDED.username,
+                first_name = EXCLUDED.first_name,
+                updated_at = NOW()
+            """,
+            user_id,
+            clean_username,
+            first_name,
+        )
+
+
+async def get_user_id_by_username(username: str) -> int | None:
+    if not pg_mod.pg_pool:
+        return None
+    await ensure_users_table()
+    clean_username = username.lstrip("@").lower()
+    async with pg_mod.pg_pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT user_id FROM users WHERE LOWER(username) = $1",
+            clean_username,
+        )
+        return row["user_id"] if row else None
