@@ -3,7 +3,7 @@ from datetime import timedelta
 from html import escape
 from telegram import Update, ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import TelegramError
-from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
+from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, ContextTypes, filters
 from vexena.utils.helpers import is_admin
 from vexena.db import repo
 from vexena.modules.logs import send_log
@@ -11,6 +11,8 @@ from vexena.modules.logs import send_log
 WARN_LIMIT = 3
 WARN_MUTE_MINUTES = 60
 MAX_MUTE_MINUTES = 525600  # 1 year (OverflowError se bachne ke liye)
+
+SEEN_USERS: dict[int, str] = {}
 
 
 def _get_target_user(update: Update):
@@ -81,6 +83,52 @@ async def _auto_delete(msg, delay: float = 3.0):
         await msg.delete()
     except TelegramError:
         pass
+
+
+# ---------------- USER TRACKER & RESOLVER ----------------
+
+async def track_users(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Group mein aane wale users ka username silently DB mein save karta hai."""
+    user = update.effective_user
+    if not user or user.is_bot:
+        return
+    uname = (user.username or "").lower()
+    if SEEN_USERS.get(user.id) == uname:
+        return
+    SEEN_USERS[user.id] = uname
+    asyncio.create_task(repo.upsert_user(user.id, uname, user.first_name or ""))
+
+
+async def _resolve_target_id(update: Update, context: ContextTypes.DEFAULT_TYPE) -> tuple[int | None, str | None]:
+    """Reply, text_mention, User ID, ya @username (DB se) -> (user_id, label) return karta hai."""
+    msg = update.message
+    if not msg:
+        return None, None
+
+    if msg.reply_to_message and msg.reply_to_message.from_user:
+        u = msg.reply_to_message.from_user
+        return u.id, u.first_name or str(u.id)
+
+    if msg.entities:
+        for ent in msg.entities:
+            if ent.type == "text_mention" and ent.user:
+                return ent.user.id, ent.user.first_name or str(ent.user.id)
+
+    if not context.args:
+        return None, None
+
+    arg = context.args[0].strip()
+
+    if arg.isdigit():
+        return int(arg), arg
+
+    if arg.startswith("@") and len(arg) > 1:
+        uid = await repo.get_user_id_by_username(arg)
+        if uid:
+            return uid, arg
+        return -1, arg  # DB mein nahi mila
+
+    return None, None
 
 
 # ---------------- WARNS ----------------
@@ -279,14 +327,29 @@ async def ban_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def unban_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await _is_group_admin(update):
         return
-    target = _get_target_user(update)
-    if not target:
+
+    target_id, target_label = await _resolve_target_id(update, context)
+
+    if target_id == -1:
         await update.message.reply_text(
-            "Kisi ke message par reply karke <code>/unban</code> likho.",
+            f"⚠️ <code>{escape(target_label)}</code> database mein nahi mila.\n"
+            "<i>Bot sirf unhi usernames ko yaad rakhta hai jinhone is update ke baad group mein koi message ya join kiya ho. "
+            "Purane users ko <b>User ID</b> se unban karo: <code>/unban 123456789</code></i>",
             parse_mode="HTML",
         )
         return
-    if target.id == context.bot.id:
+
+    if not target_id:
+        await update.message.reply_text(
+            "Format:\n"
+            "• Reply karke <code>/unban</code>\n"
+            "• User ID se <code>/unban 123456789</code>\n"
+            "• Username se <code>/unban @username</code>",
+            parse_mode="HTML",
+        )
+        return
+
+    if target_id == context.bot.id:
         await update.message.reply_text("Main pehle se yahan hoon, banned nahi hoon!")
         return
 
@@ -294,11 +357,11 @@ async def unban_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     admin = update.effective_user
     admin_id = admin.id if admin else 0
     try:
-        await chat.unban_member(target.id, only_if_banned=True)
-        asyncio.create_task(repo.log_action(chat.id, admin_id, target.id, "unban", "Unbanned by admin"))
-        asyncio.create_task(send_log(context.bot, chat, admin, "unban", target, "Unbanned by admin"))
+        await chat.unban_member(target_id, only_if_banned=True)
+        asyncio.create_task(repo.log_action(chat.id, admin_id, target_id, "unban", "Unbanned by admin"))
+        asyncio.create_task(send_log(context.bot, chat, admin, "unban", target_id, "Unbanned by admin"))
         await update.message.reply_text(
-            f"✅ <b>{escape(target.first_name or 'User')}</b> ko unban kar diya gaya.",
+            f"✅ <b>{escape(target_label or str(target_id))}</b> (<code>{target_id}</code>) ko unban kar diya gaya.",
             parse_mode="HTML",
         )
     except TelegramError as e:
@@ -513,3 +576,4 @@ def register_handlers(app: Application):
     app.add_handler(CommandHandler("pin", pin_cmd))
     app.add_handler(CommandHandler("unpin", unpin_cmd))
     app.add_handler(CallbackQueryHandler(warn_action_callback, pattern="^warnact_"))
+    app.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.ALL, track_users), group=10)
