@@ -134,7 +134,8 @@ async def review_spam_with_gemini(text: str) -> dict:
     }
 
     try:
-        async with httpx.AsyncClient(timeout=12.0) as client:
+        transport = httpx.AsyncHTTPTransport(local_address="0.0.0.0", retries=2)
+        async with httpx.AsyncClient(timeout=15.0, transport=transport) as client:
             resp = await client.post(
                 url,
                 headers={
@@ -181,6 +182,6 @@ async def review_spam_with_gemini(text: str) -> dict:
             "source": "gemini",
         }
     except Exception as e:
-        logger.warning("Gemini review failed: %s", type(e).__name__)
+        logger.warning("Gemini review failed: %s: %s", type(e).__name__, e)
         fallback["reason"] = f"Gemini error: {type(e).__name__} (local extractor used)."
         return fallback
