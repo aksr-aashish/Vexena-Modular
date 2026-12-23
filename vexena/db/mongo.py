@@ -27,6 +27,11 @@ async def connect_mongo():
     await mongo_db.spam_keywords.create_index("keyword", unique=True)
     await mongo_db.learned_spam.create_index([("timestamp", -1)])
     await mongo_db.action_logs.create_index([("chat_id", 1), ("timestamp", -1)])
+    await mongo_db.pending_spam_reports.create_index("report_id", unique=True)
+    await mongo_db.pending_spam_reports.create_index(
+        [("chat_id", 1), ("message_id", 1)], unique=True
+    )
+    await mongo_db.pending_spam_reports.create_index([("status", 1), ("created_at", -1)])
 
     print("✦ MongoDB Atlas connected & indexes ready!")
     return mongo_db
