@@ -15,7 +15,7 @@ from vexena.modules.users import resolve_target, send_target_error
 BOT_START_TIME = time.time()
 MAX_REMIND_MINUTES = 10080  # 7 days
 ADMIN_PERMS = (
-    "post_messages+delete_messages+restrict_members+pin_messages"
+    "delete_messages+restrict_members+pin_messages"
     "+invite_users+manage_chat+promote_members+change_info"
 )
 
@@ -64,9 +64,10 @@ def _pm_start_text(user_name: str, bot_name: str) -> str:
         f"<b>Main Features:</b>\n"
         f"• 🛡 <b>Anti-Spam &amp; Raid Shield</b> — Flood, links, duplicate aur self-learning spam block\n"
         f"• 🔨 <b>Moderation</b> — Reply, <code>@username</code> aur User ID se ban, mute, kick, warn\n"
+        f"• ✅ <b>Approved Users</b> — Trusted members ko Anti-Spam, Locks &amp; Blacklist bypass\n"
         f"• 👋 <b>Welcome &amp; Rules</b> — Custom greeting, goodbye aur locks\n"
         f"• 📝 <b>Notes, Filters &amp; Blacklist</b> — DB synced auto-replies aur blocked words\n"
-        f"• 📋 <b>Live Log Channel</b> — Har admin action aur auto-delete ka instant log\n\n"
+        f"• 📋 <b>Logs &amp; History</b> — Live log channel, <code>/history</code> &amp; <code>/recentlogs</code>\n\n"
         f"<i>Shuru karne ke liye neeche se option chunein:</i>"
     )
 
@@ -132,9 +133,12 @@ def get_help_keyboard(is_pm: bool = False) -> InlineKeyboardMarkup:
         ],
         [
             InlineKeyboardButton("👑 Admin Tools", callback_data="help_admin"),
-            InlineKeyboardButton("📋 Log Channel", callback_data="help_logs"),
+            InlineKeyboardButton("📋 Logs & History", callback_data="help_logs"),
         ],
-        [InlineKeyboardButton("🚫 Blacklist", callback_data="help_blacklist")],
+        [
+            InlineKeyboardButton("🚫 Blacklist", callback_data="help_blacklist"),
+            InlineKeyboardButton("✅ Approved Users", callback_data="help_approved"),
+        ],
         bottom,
     ])
 
@@ -489,7 +493,7 @@ HELP_PAGES = {
         "• <code>/warn</code> — 3/3 par 1h auto-mute + Ban/Unmute buttons\n"
         "• <code>/warns</code> <code>/resetwarns</code> — Warnings dekhein/clear karein\n"
         "• <code>/del</code> <code>/purge</code> — Single ya bulk delete\n"
-        "• <code>/pin [silent]</code> <code>/unpin</code> — Pin/Unpin"
+        "• <code>/pin [silent]</code> <code>/unpin [all]</code> — Pin/Unpin"
     ),
     "help_fun": (
         "🎲 <b>Fun &amp; Utility</b>\n"
@@ -529,7 +533,8 @@ HELP_PAGES = {
         "<b>Locks (Admins):</b>\n"
         "• <code>/lock &lt;type&gt;</code> (e.g. <code>/lock sticker gif</code>)\n"
         "• <code>/unlock &lt;type&gt;</code> | <code>all</code>\n"
-        "• <code>/locks</code> | <code>/locktypes</code>"
+        "• <code>/locks</code> | <code>/locktypes</code>\n"
+        "<i>Approved users &amp; admins locks se exempt rehte hain.</i>"
     ),
     "help_admin": (
         "👑 <b>Admin Tools (Admins Only)</b>\n"
@@ -541,18 +546,32 @@ HELP_PAGES = {
         "• <code>/zombies</code> — Deleted accounts check/remove"
     ),
     "help_logs": (
-        "📋 <b>Admin Log Channel (DB Synced)</b>\n"
+        "📋 <b>Logs &amp; Moderation History</b>\n\n"
+        "<b>Log Channel (PostgreSQL):</b>\n"
         "• <code>/setlog</code> — Channel post reply ya <code>/setlog -100...</code>\n"
         "• <code>/unsetlog</code> — Disconnect karein\n"
         "• <code>/logchannel</code> — Connected channel ID\n\n"
-        "<i>Bot ko channel mein Admin (Post Messages) hona chahiye.</i>"
+        "<b>History (MongoDB, Admins Only):</b>\n"
+        "• <code>/history [limit]</code> — Reply, <code>@username</code> ya User ID ka record\n"
+        "• <code>/recentlogs [action] [limit]</code> — Group ke recent logs (e.g. <code>/recentlogs ban 10</code>)\n\n"
+        "<i>Log channel ke liye bot ko Admin (Post Messages) hona chahiye.</i>"
     ),
     "help_blacklist": (
         "🚫 <b>Group Blacklist (DB Synced)</b>\n"
         "• <code>/addblock &lt;word&gt;</code> — Word/phrase blocklist mein add\n"
         "• <code>/rmblock &lt;word&gt;</code> — Remove karein\n"
         "• <code>/blacklist</code> — List dekhein\n"
-        "• <code>/clearblacklist</code> — Poori blacklist clear"
+        "• <code>/clearblacklist</code> — Poori blacklist clear\n"
+        "<i>Approved users &amp; admins blacklist se exempt rehte hain.</i>"
+    ),
+    "help_approved": (
+        "✅ <b>Approved Users (DB Synced)</b>\n"
+        "Trusted non-admin members ko Anti-Spam, Locks aur Blacklist se chhoot dene ke liye:\n\n"
+        "• <code>/approve</code> — Reply, <code>@username</code> ya User ID (Admin)\n"
+        "• <code>/unapprove</code> — Approval hatayein (Admin)\n"
+        "• <code>/approved</code> — Group ke approved users ki list\n"
+        "• <code>/approval</code> — Check karein user approved hai ya nahi\n"
+        "• <code>/unapproveall</code> — Sabhi approvals clear karein (Admin)"
     ),
 }
 
@@ -625,9 +644,12 @@ async def help_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "🛡 <b>Anti-Spam Commands (Admins)</b>\n\n"
                 "• <code>/antispam</code> — Status &amp; DB stats\n"
                 "• <code>/antispam on</code> | <code>off</code> | <code>unlock</code> | <code>reload</code>\n"
-                "• <code>/allow &lt;word&gt;</code> — Domain/word whitelist\n"
+                "• <code>/allow &lt;domain&gt;</code> — Domain whitelist\n"
                 "• <code>/reportspam</code> — Reply karke spam sikhao + delete\n"
-                "• <code>/trust</code> — User ka Trust Score dekhein",
+                "• <code>/spamwords [page|search]</code> — Global keywords list\n"
+                "• <code>/rmspamword &lt;phrase&gt;</code> — Keyword hatao\n"
+                "• <code>/trust</code> — User ka Trust Score dekhein\n"
+                "• <code>/settrust &lt;score&gt;</code> | <code>/resettrust</code> — Score set/reset",
                 parse_mode="HTML",
                 reply_markup=get_back_to_as_keyboard(),
             )
@@ -635,23 +657,23 @@ async def help_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.edit_message_text(
                 "⚙️ <b>Anti-Spam Features</b>\n\n"
                 "• <b>Flood Guard:</b> 5s mein 5+ messages delete\n"
-                "• <b>Duplicate Filter:</b> 3x same message delete\n"
+                "• <b>Duplicate Filter:</b> 3x same message delete (Hindi/emoji safe)\n"
                 "• <b>Link Blocker:</b> Normal + hidden links block\n"
                 "• <b>Caps &amp; Emoji Shield:</b> 75%+ CAPS &amp; 10+ emoji bombs\n"
                 "• <b>Scam Keywords:</b> Local + MongoDB regex filter\n"
                 "• <b>Self-Learning:</b> <code>/reportspam</code> patterns (60%+ match)\n"
                 "• <b>Raid Shield:</b> 10s mein 5+ joins par alert (5m lock)\n"
-                "• <b>Trust &amp; Watchlist:</b> Score <code>-6</code> par admin alert",
+                "• <b>Trust &amp; Watchlist:</b> Clean chat <code>+1</code> (har 5 par DB sync); <code>-6</code> par admin alert; Ignore se score <code>0</code> par reset",
                 parse_mode="HTML",
                 reply_markup=get_back_to_as_keyboard(),
             )
         elif data == "help_as_lim":
             await query.edit_message_text(
                 "ℹ️ <b>Anti-Spam Limits</b>\n\n"
-                "• Group <b>Admins/Owner</b> aur admin bots bypass rehte hain\n"
+                "• Group <b>Admins/Owner</b>, admin bots aur <b>Approved Users</b> bypass rehte hain\n"
                 "• Photo/Video ke andar likha text (OCR) nahi padhta\n"
                 "• Voice/Audio scan nahi karta\n"
-                "• Auto permanent ban nahi karta (delete + 30m mute alert)\n"
+                "• Auto permanent ban nahi karta (delete + <code>-6</code> par 30m mute/ignore alert)\n"
                 "• Sirf <b>Groups</b> mein active rehta hai",
                 parse_mode="HTML",
                 reply_markup=get_back_to_as_keyboard(),
