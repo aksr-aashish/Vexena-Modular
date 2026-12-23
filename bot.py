@@ -12,6 +12,8 @@ from vexena.modules.afk import load_afk_cache
 from vexena.modules.welcome import load_welcome_cache
 from vexena.modules.notes import load_notes_filters_cache
 from vexena.modules.locks import load_rules_locks_cache
+from vexena.modules.logs import load_logs_cache
+from vexena.modules.blacklist import load_blacklist_cache
 import vexena.modules
 
 logging.basicConfig(
@@ -33,6 +35,8 @@ async def post_init(app: Application):
     await load_welcome_cache()
     await load_notes_filters_cache()
     await load_rules_locks_cache()
+    await load_logs_cache()
+    await load_blacklist_cache()
     logger.info("✦ Vexena online (Databases + Cache synced)")
 
 
