@@ -4,6 +4,7 @@ import re
 import time
 import unicodedata
 from collections import defaultdict, deque
+from datetime import datetime, timedelta, timezone
 from html import escape
 from urllib.parse import urlparse
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
@@ -14,6 +15,7 @@ from vexena.utils.helpers import ANON_ADMIN_ID, CHANNEL_BOT_ID, TELEGRAM_SERVICE
 
 SYSTEM_ACTOR = "AntiSpam System"
 _URL_TRAIL = ".,;:!?)]'\""
+IST = timezone(timedelta(hours=5, minutes=30))
 
 # In-memory Write-Through Cache (PostgreSQL + MongoDB se synced)
 ANTISPAM_ENABLED: dict[int, bool] = {}
@@ -32,14 +34,28 @@ RAID_LOCK_UNTIL: dict[int, float] = {}
 RAID_COOLDOWN_UNTIL: dict[int, float] = {}
 RAID_PROMPT_OPEN: dict[int, bool] = {}
 
-# Self-Learning: User Trust & Smart Alert Cooldown
-USER_TRUST: dict[tuple[int, int], int] = defaultdict(int)
-TRUST_DIRTY_COUNT: dict[tuple[int, int], int] = defaultdict(int)
-TRUST_SYNC_EVERY = 5
+# Global Trust (-10 to +10) & Per-Group Temp Overrides
+TRUST_MIN = -10
+TRUST_MAX = 10
 WATCHLIST_THRESHOLD = -6
+RECOVERY_INTERVAL_SECS = 6 * 3600       # Har 6h mein max +1 clean message par
+PENALTY_RECOVERY_PAUSE_SECS = 24 * 3600 # Spam penalty ke baad 24h recovery pause
+MAX_DAILY_PENALTY_PER_GROUP = 3         # Ek group 1 din (IST) mein max -3 gira sakta hai
+WATCHLIST_COOLDOWN_SECS = 600           # Repeat alert cooldown (10m)
+IGNORE_OVERRIDE_SECS = 24 * 3600        # Watchlist Ignore -> sirf us group mein 24h temp 0
+
+# {user_id: {"score": int, "last_recovery_at": float, "recovery_paused_until": float}}
+GLOBAL_TRUST: dict[int, dict] = {}
+# {(chat_id, user_id): (override_score, expires_at)}
+TRUST_OVERRIDES: dict[tuple[int, int], tuple[int, float]] = {}
+# Per-group alert cooldown & open card guard
 WATCHLIST_COOLDOWN: dict[tuple[int, int], float] = {}
 WATCHLIST_PROMPT_OPEN: dict[tuple[int, int], bool] = {}
-WATCHLIST_COOLDOWN_SECS = 600
+
+# /reportspam anti-abuse trackers
+REPORT_USER_COOLDOWN: dict[int, float] = {}
+REPORT_COOLDOWN_SECS = 60
+MATCHED_REPORT_SEEN: deque[tuple[int, int]] = deque(maxlen=2000)
 
 # Admin Cache (5 min): {chat_id: (ts, all_admin_ids_incl_bots, [(uid, name), ...])}
 ADMIN_CACHE: dict[int, tuple[float, set[int], list[tuple[int, str]]]] = {}
@@ -64,8 +80,29 @@ SCAM_KEYWORDS: list[str] = []
 KW_PATTERN: re.Pattern | None = None
 
 
+def _ist_date_str(ts: float | None = None) -> str:
+    return datetime.fromtimestamp(ts if ts is not None else time.time(), tz=IST).strftime("%Y-%m-%d")
+
+
+def clamp_trust(score: int) -> int:
+    return max(TRUST_MIN, min(TRUST_MAX, int(score)))
+
+
+def format_time_left(seconds: float) -> str:
+    secs = max(0, int(seconds))
+    days, rem = divmod(secs, 86400)
+    hours, rem = divmod(rem, 3600)
+    mins = rem // 60
+    if days:
+        return f"{days}d {hours}h" if hours else f"{days}d"
+    if hours:
+        return f"{hours}h {mins}m" if mins else f"{hours}h"
+    return f"{max(1, mins)}m"
+
+
 def compile_kw_pattern(keywords: list[str]) -> re.Pattern | None:
-    escaped = [re.escape(k) for k in keywords if k]
+    cleaned = sorted({k for k in keywords if k}, key=len, reverse=True)
+    escaped = [re.escape(k) for k in cleaned]
     return re.compile("|".join(escaped), re.IGNORECASE) if escaped else None
 
 
@@ -83,40 +120,149 @@ def get_trust_badge(score: int) -> str:
         return "Watchlist"
     if score < 0:
         return "Low Trust"
-    if score >= 20:
+    if score >= 6:
         return "Trusted"
     return "Neutral"
 
 
-def clear_trust_dirty(key: tuple[int, int]):
-    TRUST_DIRTY_COUNT.pop(key, None)
+def get_trust_badge_emoji(score: int) -> str:
+    label = get_trust_badge(score)
+    if label == "Trusted":
+        return "🟢 Trusted"
+    if label == "Neutral":
+        return "🟡 Neutral"
+    if label == "Low Trust":
+        return "🟠 Low Trust"
+    return "🔴 Watchlist"
 
 
-def increment_trust(chat_id: int, user_id: int, amount: int = 1) -> int:
-    """Clean chat +1 badhata hai aur har TRUST_SYNC_EVERY (5) points par PostgreSQL mein sync karta hai."""
+def get_global_record(user_id: int) -> dict:
+    rec = GLOBAL_TRUST.get(user_id)
+    if rec is None:
+        rec = {"score": 0, "last_recovery_at": 0.0, "recovery_paused_until": 0.0}
+        GLOBAL_TRUST[user_id] = rec
+    return rec
+
+
+def get_global_score(user_id: int) -> int:
+    return get_global_record(user_id)["score"]
+
+
+def get_trust_override(chat_id: int, user_id: int, now: float | None = None) -> tuple[int, float] | None:
     key = (chat_id, user_id)
-    USER_TRUST[key] += amount
-    score = USER_TRUST[key]
-    TRUST_DIRTY_COUNT[key] += amount
-    if TRUST_DIRTY_COUNT[key] >= TRUST_SYNC_EVERY:
-        TRUST_DIRTY_COUNT.pop(key, None)
-        asyncio.create_task(repo.save_user_trust(chat_id, user_id, score))
-    return score
+    entry = TRUST_OVERRIDES.get(key)
+    if not entry:
+        return None
+    now_ts = time.time() if now is None else now
+    score, expires_at = entry
+    if expires_at <= now_ts:
+        TRUST_OVERRIDES.pop(key, None)
+        asyncio.create_task(repo.delete_trust_override(chat_id, user_id))
+        return None
+    return score, expires_at
+
+
+def get_effective_trust(chat_id: int, user_id: int, now: float | None = None) -> tuple[int, bool, float | None]:
+    """Returns (effective_score, is_temp_override, override_expires_at)."""
+    ovr = get_trust_override(chat_id, user_id, now)
+    if ovr is not None:
+        return ovr[0], True, ovr[1]
+    return get_global_score(user_id), False, None
+
+
+async def set_global_score(
+    user_id: int,
+    new_score: int,
+    clear_pause: bool = False,
+    pause_for_secs: float = 0.0,
+) -> int:
+    clamped = clamp_trust(new_score)
+    rec = get_global_record(user_id)
+    rec["score"] = clamped
+    now = time.time()
+    if clear_pause:
+        rec["recovery_paused_until"] = 0.0
+    elif pause_for_secs > 0:
+        rec["recovery_paused_until"] = max(rec["recovery_paused_until"], now + pause_for_secs)
+    await repo.save_global_trust(
+        user_id, rec["score"], rec["last_recovery_at"], rec["recovery_paused_until"]
+    )
+    return clamped
+
+
+async def set_temp_override(chat_id: int, user_id: int, score: int, duration_secs: float, set_by: int = 0) -> float:
+    clamped = clamp_trust(score)
+    expires_at = time.time() + duration_secs
+    key = (chat_id, user_id)
+    TRUST_OVERRIDES[key] = (clamped, expires_at)
+    if clamped > WATCHLIST_THRESHOLD:
+        WATCHLIST_PROMPT_OPEN[key] = False
+        WATCHLIST_COOLDOWN[key] = 0.0
+    await repo.save_trust_override(chat_id, user_id, clamped, expires_at, set_by)
+    return expires_at
+
+
+async def remove_temp_override(chat_id: int, user_id: int) -> bool:
+    key = (chat_id, user_id)
+    existed = key in TRUST_OVERRIDES
+    TRUST_OVERRIDES.pop(key, None)
+    await repo.delete_trust_override(chat_id, user_id)
+    return existed
+
+
+async def maybe_recover_global_trust(user_id: int, now: float | None = None) -> bool:
+    """Clean message par har 6h mein max +1 recovery (spam hit ke baad 24h pause)."""
+    rec = get_global_record(user_id)
+    if rec["score"] >= TRUST_MAX:
+        return False
+    now_ts = time.time() if now is None else now
+    if now_ts < rec["recovery_paused_until"]:
+        return False
+    if rec["last_recovery_at"] and (now_ts - rec["last_recovery_at"]) < RECOVERY_INTERVAL_SECS:
+        return False
+
+    rec["score"] = clamp_trust(rec["score"] + 1)
+    rec["last_recovery_at"] = now_ts
+    asyncio.create_task(
+        repo.save_global_trust(
+            user_id, rec["score"], rec["last_recovery_at"], rec["recovery_paused_until"]
+        )
+    )
+    return True
+
+
+async def apply_capped_global_penalty(chat_id: int, user_id: int, requested: int) -> tuple[int, int]:
+    """Per-group daily cap (3/day IST) laga kar global trust ghatata hai. Returns (new_score, applied)."""
+    today = _ist_date_str()
+    allowed = await repo.consume_daily_penalty_cap(
+        chat_id, user_id, today, max(0, requested), MAX_DAILY_PENALTY_PER_GROUP
+    )
+    rec = get_global_record(user_id)
+    now = time.time()
+    rec["recovery_paused_until"] = max(rec["recovery_paused_until"], now + PENALTY_RECOVERY_PAUSE_SECS)
+    if allowed > 0:
+        rec["score"] = clamp_trust(rec["score"] - allowed)
+    await repo.save_global_trust(
+        user_id, rec["score"], rec["last_recovery_at"], rec["recovery_paused_until"]
+    )
+    return rec["score"], allowed
 
 
 async def flush_dirty_trust():
-    """Graceful shutdown par RAM mein bache hue unsynced trust scores DB mein save karta hai."""
-    pending = list(TRUST_DIRTY_COUNT.keys())
-    TRUST_DIRTY_COUNT.clear()
-    saved = 0
-    for key in pending:
-        try:
-            await repo.save_user_trust(key[0], key[1], USER_TRUST[key])
-            saved += 1
-        except Exception:
-            pass
-    if saved:
-        print(f"✦ Flushed {saved} pending trust scores to DB.")
+    """Compatibility hook (ab global recovery aur penalties turant DB sync hote hain)."""
+    return None
+
+
+def match_spam_keyword(text: str) -> str | None:
+    """Normalized ASCII + raw Unicode/Hindi par KW_PATTERN check karta hai."""
+    if not KW_PATTERN or not text:
+        return None
+    lower_text = text.lower()
+    clean_text = normalize_text(text)
+    m = KW_PATTERN.search(clean_text)
+    if not m and lower_text != clean_text:
+        m = KW_PATTERN.search(lower_text)
+    return m.group(0) if m else None
 
 
 def load_spam_keywords() -> list[str]:
@@ -292,6 +438,118 @@ async def load_db_cache():
         groups = await repo.fetch_all_groups()
         for row in groups:
             cid = row["chat_id"]
+            ANTISPAM_ENABLED[cid] = row["antispam_enabled"]
+            if row["whitelist"]:
+                WHITELIST[cid] = set(row["whitelist"])
+            if row["raid_lock_until"] and row["raid_lock_until"] > now:
+                RAID_LOCK_UNTIL[cid] = row["raid_lock_until"]
+            if row["raid_cooldown_until"] and row["raid_cooldown_until"] > now:
+                RAID_COOLDOWN_UNTIL[cid] = row["raid_cooldown_until"]
+
+        global_rows = await repo.fetch_all_global_trust()
+        GLOBAL_TRUST.clear()
+        for row in global_rows:
+            GLOBAL_TRUST[row["user_id"]] = {
+                "score": clamp_trust(row["trust_score"]),
+                "last_recovery_at": float(row["last_recovery_at"] or 0),
+                "recovery_paused_until": float(row["recovery_paused_until"] or 0),
+            }
+
+        override_rows = await repo.fetch_all_trust_overrides(now)
+        TRUST_OVERRIDES.clear()
+        for row in override_rows:
+            TRUST_OVERRIDES[(row["chat_id"], row["user_id"])] = (
+                clamp_trust(row["override_score"]),
+                float(row["expires_at"]),
+            )
+
+        # Purane per-group user_trust se sirf active watchlist cooldowns load karo
+        legacy_rows = await repo.fetch_all_trust()
+        WATCHLIST_COOLDOWN.clear()
+        for row in legacy_rows:
+            if row["watchlist_cooldown_until"] and row["watchlist_cooldown_until"] > now:
+                WATCHLIST_COOLDOWN[(row["chat_id"], row["user_id"])] = float(row["watchlist_cooldown_until"])
+
+        min_date = _ist_date_str(now - (7 * 86400))
+        await repo.cleanup_old_daily_penalties(min_date)
+
+        await reload_keywords()
+
+        LEARNED_SPAM_SETS.clear()
+        for p in reversed(await repo.fetch_learned_patterns(100)):
+            LEARNED_SPAM_SETS.append(p)
+
+        print(
+            f"✦ AntiSpam Cache Loaded: {len(groups)} groups, "
+            f"{len(GLOBAL_TRUST)} global trust, {len(TRUST_OVERRIDES)} temp overrides, "
+            f"{len(SCAM_KEYWORDS)} keywords, {len(LEARNED_SPAM_SETS)} learned patterns."
+        )
+    except Exception as e:
+        print(f"⚠️ AntiSpam DB Cache load skipped (using RAM): {e}")
+
+
+async def get_cached_admins(chat) -> tuple[set[int], list[tuple[int, str]]]:
+    now = time.monotonic()
+    cached = ADMIN_CACHE.get(chat.id)
+    if cached and (now - cached[0]) < ADMIN_CACHE_TTL:
+        return cached[1], cached[2]
+    try:
+        raw_admins = await chat.get_administrators()
+        admin_ids = {m.user.id for m in raw_admins}
+        admins_list = [(m.user.id, m.user.first_name or "Admin") for m in raw_admins if not m.user.is_bot]
+        ADMIN_CACHE[chat.id] = (now, admin_ids, admins_list)
+        return admin_ids, admins_list
+    except TelegramError:
+        return set(), []
+
+
+async def get_cached_admin_mentions(chat) -> str:
+    _, admins = await get_cached_admins(chat)
+    if not admins:
+        return "Admins"
+    return " ".join(f"<a href='tg://user?id={uid}'>{escape(name)}</a>" for uid, name in admins[:5])
+
+
+async def notify_admins_watchlist(bot, chat, user, trigger: str):
+    key = (chat.id, user.id)
+    now = time.time()
+    eff_score, is_ovr, _ = get_effective_trust(chat.id, user.id, now)
+    if is_ovr and eff_score > WATCHLIST_THRESHOLD:
+        return
+    if now < WATCHLIST_COOLDOWN.get(key, 0) or WATCHLIST_PROMPT_OPEN.get(key, False):
+        return
+
+    WATCHLIST_PROMPT_OPEN[key] = True
+    g_score = get_global_score(user.id)
+    badge = get_trust_badge(g_score)
+    mentions = await get_cached_admin_mentions(chat)
+    keyboard = InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("🔇 Mute (30m)", callback_data=f"wl_mute_{user.id}"),
+            InlineKeyboardButton("🔨 Ban", callback_data=f"wl_ban_{user.id}"),
+        ],
+        [InlineKeyboardButton("✅ Ignore (24h local)", callback_data=f"wl_ign_{user.id}")],
+    ])
+
+    asyncio.create_task(
+        send_log(bot, chat, SYSTEM_ACTOR, "watchlist_alert", user, f"{trigger} (Global Trust: {g_score})")
+    )
+    try:
+        await chat.send_message(
+            f"⚠️ <b>Watchlist Alert</b>\n"
+            f"• <b>User:</b> {escape(user.first_name or 'User')} (<code>{user.id}</code>)\n"
+            f"• <b>Global Trust:</b> <code>{g_score}</code> ({badge})\n"
+            f"• <b>Trigger:</b> {escape(trigger)}\n\n"
+            f"{mentions} — Mute (30m), Ban ya is group mein 24h Ignore karein?",
+            parse_mode="HTML",
+            reply_markup=keyboard,
+        )
+    except TelegramError:
+        WATCHLIST_PROMPT_OPEN[key] = False
+
+
+async def notify_admins_matched_spam(bot, chat, user, matched_kw: str, reporter_name: str):
+    """/reportspam Bran  cid = row["chat_id"]
             ANTISPAM_ENABLED[cid] = row["antispam_enabled"]
             if row["whitelist"]:
                 WHITELIST[cid] = set(row["whitelist"])
