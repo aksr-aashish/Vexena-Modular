@@ -1,3 +1,4 @@
+from html import escape
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import TelegramError
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
@@ -9,7 +10,6 @@ ADMIN_PERMS = (
 
 
 def pm_start_text(user_name: str, bot_name: str) -> str:
-    from html import escape
     return (
         f"✦ <b>Namaste {escape(user_name)}!</b>\n"
         f"Main <b>{escape(bot_name)}</b> hoon — aapka fast aur smart <b>Group Management Bot</b>.\n\n"
@@ -42,7 +42,7 @@ def get_pm_start_keyboard(bot_username: str) -> InlineKeyboardMarkup:
         rows.append([
             InlineKeyboardButton(
                 "➕ Add Me to Your Group",
-                url=f"[https://t.me/](https://t.me/){bot_username}?startgroup=true&admin={ADMIN_PERMS}",
+                url=f"https://t.me/{bot_username}?startgroup=true&admin={ADMIN_PERMS}",
             )
         ])
     rows.extend([
@@ -63,7 +63,7 @@ def get_group_start_keyboard(bot_username: str) -> InlineKeyboardMarkup:
         return InlineKeyboardMarkup([[
             InlineKeyboardButton(
                 "💬 Open in PM",
-                url=f"[https://t.me/](https://t.me/){bot_username}?start=help",
+                url=f"https://t.me/{bot_username}?start=help",
             )
         ]])
     return InlineKeyboardMarkup([[InlineKeyboardButton("📚 Commands", callback_data="help_main")]])
@@ -217,12 +217,11 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not msg or not chat:
         return
 
-    # Group mein poora menu mat kholo -> button ke saath PM mein redirect karo
     if chat.type != "private":
         bot_username = context.bot.username or ""
         kb = (
             InlineKeyboardMarkup([[
-                InlineKeyboardButton("📚 Open Help in PM", url=f"[https://t.me/](https://t.me/){bot_username}?start=help")
+                InlineKeyboardButton("📚 Open Help in PM", url=f"https://t.me/{bot_username}?start=help")
             ]])
             if bot_username
             else get_help_keyboard(is_pm=False)
@@ -275,7 +274,7 @@ async def help_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if bot_username:
                 kb.append([InlineKeyboardButton(
                     "➕ Add Me to Your Group",
-                    url=f"[https://t.me/](https://t.me/){bot_username}?startgroup=true&admin={ADMIN_PERMS}",
+                    url=f"https://t.me/{bot_username}?startgroup=true&admin={ADMIN_PERMS}",
                 )])
             kb.append([
                 InlineKeyboardButton("📚 Help Menu", callback_data="help_main"),
