@@ -8,6 +8,7 @@ from telegram.error import TelegramError
 from telegram.ext import ContextTypes, ApplicationHandlerStop
 from vexena.db import repo
 from vexena.modules.logs import send_log
+from vexena.modules.approved import is_approved
 from vexena.antispam import core
 from vexena.utils.helpers import (
     ANON_ADMIN_ID,
@@ -26,7 +27,11 @@ async def raid_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     now = time.time()
     for member in msg.new_chat_members:
-        if not member.is_bot and core.USER_TRUST.get((chat.id, member.id), 0) <= core.WATCHLIST_THRESHOLD:
+        if (
+            not member.is_bot
+            and not is_approved(chat.id, member.id)
+            and core.USER_TRUST.get((chat.id, member.id), 0) <= core.WATCHLIST_THRESHOLD
+        ):
             await core.notify_admins_watchlist(context.bot, chat, member, "Watchlist user rejoined group")
 
     if (
@@ -155,10 +160,11 @@ async def watchlist_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
     core.WATCHLIST_PROMPT_OPEN[key] = False
     cooldown_until = time.time() + core.WATCHLIST_COOLDOWN_SECS
     core.WATCHLIST_COOLDOWN[key] = cooldown_until
-    asyncio.create_task(repo.save_user_trust(chat.id, target_id, core.USER_TRUST[key], cooldown_until))
+    core.clear_trust_dirty(key)
     safe_admin = escape(admin_user.first_name or "Admin")
 
     if action == "mute":
+        asyncio.create_task(repo.save_user_trust(chat.id, target_id, core.USER_TRUST[key], cooldown_until))
         try:
             await chat.restrict_member(
                 target_id, ChatPermissions(can_send_messages=False), until_date=timedelta(minutes=30)
@@ -172,11 +178,24 @@ async def watchlist_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         except TelegramError as e:
             await query.edit_message_text(f"Mute nahi ho paya: {escape(e.message)}", parse_mode="HTML")
     elif action == "ign":
+        old_score = core.USER_TRUST[key]
+        if old_score < 0:
+            core.USER_TRUST[key] = 0
+        new_score = core.USER_TRUST[key]
+        asyncio.create_task(repo.save_user_trust(chat.id, target_id, new_score, cooldown_until))
+        note = f"Ignored; trust {old_score} -> {new_score}"
+        asyncio.create_task(repo.log_action(chat.id, admin_user.id, target_id, "watchlist_ignore", note))
         asyncio.create_task(
-            send_log(context.bot, chat, admin_user, "watchlist_ignore", target_id, "Ignored (10m alert cooldown)")
+            send_log(context.bot, chat, admin_user, "watchlist_ignore", target_id, f"{note} (10m alert cooldown)")
+        )
+        reset_line = (
+            f"\n• Trust Score reset: <code>{old_score}</code> → <code>0</code> (Neutral)"
+            if old_score < 0
+            else ""
         )
         await query.edit_message_text(
-            f"✅ Ignored by <b>{safe_admin}</b> (agle 10 min is user ka repeat alert nahi aayega).",
+            f"✅ Ignored by <b>{safe_admin}</b>{reset_line}\n"
+            "Ab clean messages par trust score normally badhega (agle 10 min repeat alert nahi aayega).",
             parse_mode="HTML",
         )
 
@@ -196,6 +215,8 @@ async def spam_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     is_channel_sender = bool(msg.sender_chat and msg.sender_chat.id != chat.id)
     if not is_channel_sender and user:
+        if is_approved(chat.id, user.id):
+            return
         admin_ids, _ = await core.get_cached_admins(chat)
         if user.id in admin_ids:
             return
@@ -240,11 +261,11 @@ async def spam_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
     dup_text = core.normalize_dup_text(sample_text)
     wl = core.WHITELIST.get(chat.id)
 
-    # 2. Link Check (whitelist sirf matching domains ko allow karti hai, baaki checks bypass nahi honge)
+    # 2. Link Check
     if core.has_unwhitelisted_link(msg, clean_text, wl):
         await _penalize(2, "unauthorized/hidden link")
 
-    # 3. Unicode-Safe Duplicate Check (Hindi/emoji safe)
+    # 3. Unicode-Safe Duplicate Check
     if dup_text:
         dup = core.DUP_TRACKER.get(key)
         if dup and dup["text"] == dup_text:
@@ -261,7 +282,7 @@ async def spam_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if core.is_emoji_bomb(sample_text):
         await _penalize(1, "emoji bomb spam")
 
-    # 5. Scam Keywords (ASCII normalized + original Unicode/Hindi)
+    # 5. Scam Keywords
     if core.KW_PATTERN and (
         core.KW_PATTERN.search(clean_text)
         or (lower_text != clean_text and core.KW_PATTERN.search(lower_text))
@@ -280,7 +301,10 @@ async def spam_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if core.USER_TRUST[key] <= core.WATCHLIST_THRESHOLD:
+        if now < core.WATCHLIST_COOLDOWN.get(key, 0):
+            core.increment_trust(chat.id, user.id, 1)
+            return
         await core.notify_admins_watchlist(context.bot, chat, user, "Watchlist user sent a message")
         return
 
-    core.USER_TRUST[key] += 1
+    core.increment_trust(chat.id, user.id, 1)
