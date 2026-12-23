@@ -69,6 +69,13 @@ def get_help_keyboard():
             InlineKeyboardButton("🔒 Rules & Locks", callback_data="help_locks"),
         ],
         [
+            InlineKeyboardButton("👑 Admin Tools", callback_data="help_admin"),
+            InlineKeyboardButton("📋 Log Channel", callback_data="help_logs"),
+        ],
+        [
+            InlineKeyboardButton("🚫 Blacklist", callback_data="help_blacklist"),
+        ],
+        [
             InlineKeyboardButton("Close", callback_data="help_close"),
         ],
     ])
@@ -302,6 +309,43 @@ async def help_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "• `/unlock <type>` | `all` — Lock hatao\n"
             "• `/locks` — Active locks ki list\n"
             "• `/locktypes` — Available lock types dekho"
+        )
+        await query.edit_message_text(
+            text, parse_mode="Markdown", reply_markup=get_help_keyboard()
+        )
+    elif query.data == "help_admin":
+        text = (
+            "👑 *Admin Tools (Admins Only)*\n"
+            "• `/promote [title]` — Reply karke admin banao (optional custom title)\n"
+            "• `/demote` — Reply karke admin se hatao\n"
+            "• `/invitelink` — Group ka invite link nikalo\n"
+            "• `/settitle <name>` — Group ka naam badlo\n"
+            "• `/setdesc <text>` — Group ka description badlo\n"
+            "• `/zombies` — Deleted accounts check/remove karo (reply par)"
+        )
+        await query.edit_message_text(
+            text, parse_mode="Markdown", reply_markup=get_help_keyboard()
+        )
+    elif query.data == "help_logs":
+        text = (
+            "📋 *Admin Log Channel (DB Synced)*\n"
+            "Group ke ban, kick, mute, warn, promote aur demote actions live channel mein bhejne ke liye.\n\n"
+            "• `/setlog` — Channel ke forwarded message par reply karo (ya `/setlog -100...`)\n"
+            "• `/unsetlog` — Log channel disconnect karo\n"
+            "• `/logchannel` — Connected channel ID dekho\n\n"
+            "_Note: Bot ko channel mein Admin (Post Messages) hona chahiye._"
+        )
+        await query.edit_message_text(
+            text, parse_mode="Markdown", reply_markup=get_help_keyboard()
+        )
+    elif query.data == "help_blacklist":
+        text = (
+            "🚫 *Group Blacklist (DB Synced)*\n"
+            "Is group ke liye custom banned words/phrases (admins par apply nahi hota).\n\n"
+            "• `/addblock <word>` — Word ya phrase blocklist mein add karo\n"
+            "• `/rmblock <word>` — Word ya phrase hatao\n"
+            "• `/blacklist` — Saare blacklisted words dekho\n"
+            "• `/clearblacklist` — Poori blacklist clear karo"
         )
         await query.edit_message_text(
             text, parse_mode="Markdown", reply_markup=get_help_keyboard()
