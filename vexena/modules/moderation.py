@@ -6,6 +6,7 @@ from telegram.error import TelegramError
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
 from vexena.utils.helpers import is_admin
 from vexena.db import repo
+from vexena.modules.logs import send_log
 
 WARN_LIMIT = 3
 WARN_MUTE_MINUTES = 60
@@ -30,7 +31,6 @@ def _full_permissions() -> ChatPermissions:
         can_send_other_messages=True,
         can_add_web_page_previews=True,
     )
-
 
 
 async def _is_group_admin(update: Update) -> bool:
@@ -79,6 +79,9 @@ async def warn_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     asyncio.create_task(
         repo.log_action(chat.id, admin.id, target.id, "warn", f"{reason} ({count}/{WARN_LIMIT})")
     )
+    asyncio.create_task(
+        send_log(context.bot, chat, admin, "warn", target, f"{reason} ({count}/{WARN_LIMIT})")
+    )
 
     if count >= WARN_LIMIT:
         await repo.reset_warns(chat.id, target.id)
@@ -88,15 +91,10 @@ async def warn_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 ChatPermissions(can_send_messages=False),
                 until_date=timedelta(minutes=WARN_MUTE_MINUTES),
             )
-            asyncio.create_task(
-                repo.log_action(
-                    chat.id,
-                    admin.id,
-                    target.id,
-                    "auto_mute",
-                    f"Max warns ({WARN_LIMIT}/{WARN_LIMIT}) - {WARN_MUTE_MINUTES}m",
-                )
-            )
+            auto_reason = f"Max warns ({WARN_LIMIT}/{WARN_LIMIT}) - {WARN_MUTE_MINUTES}m"
+            asyncio.create_task(repo.log_action(chat.id, admin.id, target.id, "auto_mute", auto_reason))
+            asyncio.create_task(send_log(context.bot, chat, admin, "auto_mute", target, auto_reason))
+
             keyboard = InlineKeyboardMarkup([[
                 InlineKeyboardButton("🔨 Ban Karo", callback_data=f"warnact_ban_{target.id}"),
                 InlineKeyboardButton("🔊 Unmute (Allow)", callback_data=f"warnact_unmute_{target.id}"),
@@ -147,9 +145,8 @@ async def warn_action_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     if action == "ban":
         try:
             await chat.ban_member(target_id)
-            asyncio.create_task(
-                repo.log_action(chat.id, admin_user.id, target_id, "ban", "Banned after 3/3 warns")
-            )
+            asyncio.create_task(repo.log_action(chat.id, admin_user.id, target_id, "ban", "Banned after 3/3 warns"))
+            asyncio.create_task(send_log(context.bot, chat, admin_user, "ban", target_id, "Banned after 3/3 warns"))
             await query.edit_message_text(
                 f"🚫 User <code>{target_id}</code> ko <b>{safe_admin}</b> ne <b>BAN</b> kar diya.",
                 parse_mode="HTML",
@@ -160,9 +157,8 @@ async def warn_action_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     elif action == "unmute":
         try:
             await chat.restrict_member(target_id, _full_permissions())
-            asyncio.create_task(
-                repo.log_action(chat.id, admin_user.id, target_id, "unmute", "Unmuted after 3/3 warns")
-            )
+            asyncio.create_task(repo.log_action(chat.id, admin_user.id, target_id, "unmute", "Unmuted after 3/3 warns"))
+            asyncio.create_task(send_log(context.bot, chat, admin_user, "unmute", target_id, "Unmuted after 3/3 warns"))
             await query.edit_message_text(
                 f"🔊 User <code>{target_id}</code> ko <b>{safe_admin}</b> ne <b>UNMUTE</b> (allow) kar diya.",
                 parse_mode="HTML",
@@ -195,6 +191,7 @@ async def resetwarns_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     admin = update.effective_user
     await repo.reset_warns(chat.id, target.id)
     asyncio.create_task(repo.log_action(chat.id, admin.id, target.id, "resetwarns", "Cleared by admin"))
+    asyncio.create_task(send_log(context.bot, chat, admin, "resetwarns", target, "Cleared by admin"))
     await update.message.reply_text(
         f"✅ <b>{escape(target.first_name or 'User')}</b> ke saare warnings clear kar diye gaye.",
         parse_mode="HTML",
@@ -221,6 +218,7 @@ async def ban_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         await chat.ban_member(target.id)
         asyncio.create_task(repo.log_action(chat.id, admin.id, target.id, "ban", reason))
+        asyncio.create_task(send_log(context.bot, chat, admin, "ban", target, reason))
         await update.message.reply_text(
             f"🚫 <b>{escape(target.first_name or 'User')}</b> ko ban kar diya gaya.\n"
             f"• <b>Reason:</b> {escape(reason)}",
@@ -246,6 +244,7 @@ async def unban_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         await chat.unban_member(target.id, only_if_banned=True)
         asyncio.create_task(repo.log_action(chat.id, admin.id, target.id, "unban", "Unbanned by admin"))
+        asyncio.create_task(send_log(context.bot, chat, admin, "unban", target, "Unbanned by admin"))
         await update.message.reply_text(
             f"✅ <b>{escape(target.first_name or 'User')}</b> ko unban kar diya gaya.",
             parse_mode="HTML",
@@ -273,6 +272,7 @@ async def kick_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await chat.ban_member(target.id)
         await chat.unban_member(target.id)
         asyncio.create_task(repo.log_action(chat.id, admin.id, target.id, "kick", reason))
+        asyncio.create_task(send_log(context.bot, chat, admin, "kick", target, reason))
         await update.message.reply_text(
             f"👢 <b>{escape(target.first_name or 'User')}</b> ko group se kick kar diya gaya.\n"
             f"• <b>Reason:</b> {escape(reason)}",
@@ -306,6 +306,7 @@ async def mute_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             until_date=timedelta(minutes=minutes),
         )
         asyncio.create_task(repo.log_action(chat.id, admin.id, target.id, "mute", f"{minutes}m"))
+        asyncio.create_task(send_log(context.bot, chat, admin, "mute", target, f"{minutes}m"))
         await update.message.reply_text(
             f"🔇 <b>{escape(target.first_name or 'User')}</b> ko <code>{minutes}</code> minute ke liye mute kar diya gaya.",
             parse_mode="HTML",
@@ -330,6 +331,7 @@ async def unmute_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         await chat.restrict_member(target.id, _full_permissions())
         asyncio.create_task(repo.log_action(chat.id, admin.id, target.id, "unmute", "Unmuted by admin"))
+        asyncio.create_task(send_log(context.bot, chat, admin, "unmute", target, "Unmuted by admin"))
         await update.message.reply_text(
             f"🔊 <b>{escape(target.first_name or 'User')}</b> ko unmute kar diya gaya.",
             parse_mode="HTML",
