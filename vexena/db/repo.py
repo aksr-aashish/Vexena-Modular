@@ -20,6 +20,19 @@ async def ensure_welcome_columns():
         )
 
 
+async def ensure_rules_locks_columns():
+    if not pg_mod.pg_pool:
+        return
+    async with pg_mod.pg_pool.acquire() as conn:
+        await conn.execute(
+            """
+            ALTER TABLE groups
+            ADD COLUMN IF NOT EXISTS rules TEXT,
+            ADD COLUMN IF NOT EXISTS locks TEXT[] DEFAULT '{}'
+            """
+        )
+
+
 async def fetch_all_groups():
     if not pg_mod.pg_pool:
         return []
@@ -68,6 +81,48 @@ async def save_welcome_settings(
             welcome_text,
             goodbye_enabled,
             goodbye_text,
+        )
+
+
+async def fetch_all_rules_locks():
+    if not pg_mod.pg_pool:
+        return []
+    await ensure_rules_locks_columns()
+    async with pg_mod.pg_pool.acquire() as conn:
+        return await conn.fetch("SELECT chat_id, rules, locks FROM groups")
+
+
+async def save_rules(chat_id: int, rules: str | None):
+    if not pg_mod.pg_pool:
+        return
+    await ensure_rules_locks_columns()
+    async with pg_mod.pg_pool.acquire() as conn:
+        await conn.execute(
+            """
+            INSERT INTO groups (chat_id, rules)
+            VALUES ($1, $2)
+            ON CONFLICT (chat_id) DO UPDATE
+            SET rules = EXCLUDED.rules
+            """,
+            chat_id,
+            rules,
+        )
+
+
+async def save_locks(chat_id: int, locks: list[str]):
+    if not pg_mod.pg_pool:
+        return
+    await ensure_rules_locks_columns()
+    async with pg_mod.pg_pool.acquire() as conn:
+        await conn.execute(
+            """
+            INSERT INTO groups (chat_id, locks)
+            VALUES ($1, $2)
+            ON CONFLICT (chat_id) DO UPDATE
+            SET locks = EXCLUDED.locks
+            """,
+            chat_id,
+            locks,
         )
 
 
