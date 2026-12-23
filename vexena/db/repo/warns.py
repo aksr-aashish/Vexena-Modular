@@ -74,3 +74,45 @@ async def get_all_afk():
         return []
     async with pg_mod.pg_pool.acquire() as conn:
         return await conn.fetch("SELECT user_id, name, reason, afk_since FROM afk_users")
+
+
+async def add_reminder(
+    chat_id: int,
+    message_id: int,
+    user_name: str,
+    note: str,
+    remind_at: float,
+) -> int | None:
+    if not pg_mod.pg_pool:
+        return None
+    async with pg_mod.pg_pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            INSERT INTO reminders (chat_id, message_id, user_name, note, remind_at)
+            VALUES ($1, $2, $3, $4, $5)
+            RETURNING id
+            """,
+            chat_id,
+            message_id,
+            user_name,
+            note,
+            remind_at,
+        )
+        return row["id"] if row else None
+
+
+async def get_pending_reminders():
+    if not pg_mod.pg_pool:
+        return []
+    async with pg_mod.pg_pool.acquire() as conn:
+        return await conn.fetch(
+            "SELECT id, chat_id, message_id, user_name, note, remind_at "
+            "FROM reminders ORDER BY remind_at ASC"
+        )
+
+
+async def delete_reminder(reminder_id: int):
+    if not pg_mod.pg_pool:
+        return
+    async with pg_mod.pg_pool.acquire() as conn:
+        await conn.execute("DELETE FROM reminders WHERE id = $1", reminder_id)
