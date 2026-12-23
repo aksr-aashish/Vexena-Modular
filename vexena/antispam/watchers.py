@@ -137,7 +137,7 @@ async def watchlist_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
 
     action, target_id = parts[1], int(parts[2])
-    if action == "mute" and target_id in (chat.id, context.bot.id) | PROTECTED_IDS:
+    if action == "mute" and target_id in {chat.id, context.bot.id} | PROTECTED_IDS:
         await query.answer("Is account ko mute nahi kar sakte.", show_alert=True)
         return
 
