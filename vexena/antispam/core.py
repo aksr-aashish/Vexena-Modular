@@ -5,12 +5,13 @@ import time
 import unicodedata
 from collections import defaultdict, deque
 from html import escape
+from urllib.parse import urlparse
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import TelegramError
 from vexena.db import repo
 from vexena.modules.logs import send_log
+from vexena.utils.helpers import ANON_ADMIN_ID, CHANNEL_BOT_ID, TELEGRAM_SERVICE_ID
 
-ANON_ADMIN_ID = 1087968824
 SYSTEM_ACTOR = "AntiSpam System"
 
 # In-memory Write-Through Cache (PostgreSQL + MongoDB se synced)
@@ -37,7 +38,7 @@ WATCHLIST_COOLDOWN: dict[tuple[int, int], float] = {}
 WATCHLIST_PROMPT_OPEN: dict[tuple[int, int], bool] = {}
 WATCHLIST_COOLDOWN_SECS = 600
 
-# Admin Cache (5 min)
+# Admin Cache (5 min): {chat_id: (ts, all_admin_ids_incl_bots, [(uid, name), ...])}
 ADMIN_CACHE: dict[int, tuple[float, set[int], list[tuple[int, str]]]] = {}
 ADMIN_CACHE_TTL = 300
 LEARNED_SPAM_SETS: deque[set[str]] = deque(maxlen=100)
@@ -69,6 +70,11 @@ def normalize_text(text: str) -> str:
     return unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii").lower()
 
 
+def normalize_dup_text(text: str) -> str:
+    """Unicode-safe duplicate key (Hindi/emoji messages ko empty string nahi banata)."""
+    return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text).lower()).strip()
+
+
 def load_spam_keywords() -> list[str]:
     if not os.path.exists(SPAM_FILE):
         return []
@@ -77,19 +83,22 @@ def load_spam_keywords() -> list[str]:
 
 
 def save_new_spam_phrase(phrase: str) -> bool:
+    """RAM + MongoDB hamesha update karta hai; file write failure par bhi learn rukta nahi."""
     global KW_PATTERN
     phrase = phrase.strip().lower()
     if not phrase or phrase in SCAM_KEYWORDS:
         return False
+
+    SCAM_KEYWORDS.append(phrase)
+    KW_PATTERN = compile_kw_pattern(SCAM_KEYWORDS)
+    asyncio.create_task(repo.save_mongo_keyword(phrase))
+
     try:
         with open(SPAM_FILE, "a", encoding="utf-8") as f:
             f.write(f"\n{phrase}")
-        SCAM_KEYWORDS.append(phrase)
-        KW_PATTERN = compile_kw_pattern(SCAM_KEYWORDS)
-        asyncio.create_task(repo.save_mongo_keyword(phrase))
-        return True
     except OSError:
-        return False
+        pass
+    return True
 
 
 def extract_words(text: str) -> set[str]:
@@ -106,8 +115,71 @@ def is_similar_to_learned_spam(clean_text: str) -> bool:
     return False
 
 
-def has_hidden_link(msg) -> bool:
-    return any(e.type in ("url", "text_link") for e in (msg.entities or ()) + (msg.caption_entities or ()))
+def _extract_urls_from_entities(text: str | None, entities) -> list[str]:
+    if not entities:
+        return []
+    urls: list[str] = []
+    utf16 = (text or "").encode("utf-16-le")
+    for ent in entities:
+        if ent.type == "text_link" and ent.url:
+            urls.append(ent.url)
+        elif ent.type == "url" and text:
+            start = ent.offset * 2
+            end = (ent.offset + ent.length) * 2
+            snippet = utf16[start:end].decode("utf-16-le", errors="ignore").strip()
+            if snippet:
+                urls.append(snippet)
+    return urls
+
+
+def _is_url_whitelisted(raw_url: str, wl: set[str]) -> bool:
+    if not wl:
+        return False
+    cleaned = raw_url.strip().rstrip(".,;:!?)"]'")
+    parsed = urlparse(cleaned if "://" in cleaned else f"http://{cleaned}")
+    host = (parsed.hostname or "").lower().removeprefix("www.")
+    if not host:
+        return False
+    full = f"{host}{parsed.path}".lower().rstrip("/")
+    for item in wl:
+        clean_w = (
+            item.strip()
+            .lower()
+            .removeprefix("http://")
+            .removeprefix("https://")
+            .removeprefix("www.")
+            .strip("/")
+        )
+        if not clean_w:
+            continue
+        if "/" in clean_w:
+            if full == clean_w or full.startswith(clean_w + "/"):
+                return True
+        elif host == clean_w or host.endswith("." + clean_w):
+            return True
+    return False
+
+
+def has_unwhitelisted_link(msg, clean_text: str, wl: set[str] | None) -> bool:
+    """Entities + plain text + spaced obfuscation check; spoofed whitelist links block hote hain."""
+    allowed = wl or set()
+    urls = (
+        _extract_urls_from_entities(msg.text, msg.entities)
+        + _extract_urls_from_entities(msg.caption, msg.caption_entities)
+        + [m.rstrip(".,;:!?)"]'") for m in LINK_PATTERN.findall(clean_text)]
+    )
+    unique_urls = list(dict.fromkeys(u for u in urls if u))
+
+    for u in unique_urls:
+        if not _is_url_whitelisted(u, allowed):
+            return True
+
+    rem = clean_text
+    for u in unique_urls:
+        rem = rem.replace(normalize_text(u), " ")
+    if LINK_PATTERN.search(re.sub(r"\s+", "", rem)):
+        return True
+    return False
 
 
 def is_caps_spam(text: str) -> bool:
@@ -173,8 +245,9 @@ async def get_cached_admins(chat) -> tuple[set[int], list[tuple[int, str]]]:
         return cached[1], cached[2]
     try:
         raw_admins = await chat.get_administrators()
+        # Admin bots ko admin_ids mein rakho taaki AntiSpam unke messages delete na kare
+        admin_ids = {m.user.id for m in raw_admins}
         admins_list = [(m.user.id, m.user.first_name or "Admin") for m in raw_admins if not m.user.is_bot]
-        admin_ids = {uid for uid, _ in admins_list}
         ADMIN_CACHE[chat.id] = (now, admin_ids, admins_list)
         return admin_ids, admins_list
     except TelegramError:
@@ -216,6 +289,18 @@ async def notify_admins_watchlist(bot, chat, user, trigger: str):
         )
     except TelegramError:
         WATCHLIST_PROMPT_OPEN[key] = False
+
+
+async def delete_channel_spam(bot, chat, msg, reason: str):
+    """External channel se bheje gaye spam ko delete aur log karta hai (136817688 restrict nahi karta)."""
+    ch = msg.sender_chat
+    ch_label = f"{ch.title or ch.id} ({ch.id})" if ch else "External Channel"
+    asyncio.create_task(repo.log_action(chat.id, 0, None, "antispam", f"{reason} (Channel: {ch_label})"))
+    asyncio.create_task(send_log(bot, chat, SYSTEM_ACTOR, "antispam", None, f"{reason} (Channel: {ch_label})"))
+    try:
+        await msg.delete()
+    except TelegramError:
+        pass
 
 
 async def apply_penalty(bot, chat, user, msg, key, penalty: int, reason: str):
