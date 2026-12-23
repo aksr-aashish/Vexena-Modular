@@ -14,6 +14,7 @@ from vexena.utils.helpers import (
 )
 from vexena.db import repo
 from vexena.modules.logs import send_log
+from vexena.modules.approved import is_approved
 
 # In-memory Write-Through Cache: {chat_id: set[str]}
 BLACKLIST_CACHE: dict[int, set[str]] = defaultdict(set)
@@ -130,7 +131,6 @@ async def blacklist_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg, chat, user = update.effective_message, update.effective_chat, update.effective_user
     if not msg or not chat:
         return
-    # Normal bots skip, par Channel_Bot (136817688) ko check karo
     if user and user.is_bot and user.id != CHANNEL_BOT_ID:
         return
 
@@ -142,7 +142,6 @@ async def blacklist_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not content:
         return
 
-    # Hindi aur symbol-prefixed words ke liye (?<!\w)...(?!\w) boundary
     matched_word = next(
         (phrase for phrase in words if re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", content)),
         None,
@@ -156,8 +155,9 @@ async def blacklist_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     is_channel_sender = bool(msg.sender_chat and msg.sender_chat.id != chat.id)
-    if not is_channel_sender and user and await is_admin(update):
-        return
+    if not is_channel_sender and user:
+        if is_approved(chat.id, user.id) or await is_admin(update):
+            return
 
     try:
         await msg.delete()
