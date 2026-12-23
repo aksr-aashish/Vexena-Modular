@@ -88,24 +88,29 @@ def _extract_json_block(raw_text: str) -> dict | None:
             return None
 
 
-async def _post_gemini_json(url: str, api_key: str, payload: dict) -> tuple[int, dict | None]:
+async def _post_gemini_json(
+    url: str,
+    api_key: str,
+    payload: dict,
+    use_header: bool = True,
+) -> tuple[int, dict | None]:
     """Pehle httpx try karta hai; Termux DNS/ConnectError aane par curl fallback use karta hai."""
+    headers = {"Content-Type": "application/json"}
+    if use_header:
+        headers["x-goog-api-key"] = api_key
+
     try:
         async with httpx.AsyncClient(timeout=12.0) as client:
-            resp = await client.post(
-                url,
-                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-                json=payload,
-            )
+            resp = await client.post(url, headers=headers, json=payload)
             return resp.status_code, (resp.json() if resp.status_code == 200 else None)
     except httpx.HTTPError:
+        cmd = ["curl", "-sS", "-m", "15", "-w", "\n%{http_code}", "-H", "Content-Type: application/json"]
+        if use_header:
+            cmd.extend(["-H", f"x-goog-api-key: {api_key}"])
+        cmd.extend(["-d", json.dumps(payload), url])
+
         proc = await asyncio.create_subprocess_exec(
-            "curl", "-sS", "-m", "15",
-            "-w", "\n%{http_code}",
-            "-H", f"x-goog-api-key: {api_key}",
-            "-H", "Content-Type: application/json",
-            "-d", json.dumps(payload),
-            url,
+            *cmd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -136,8 +141,16 @@ async def review_spam_with_gemini(text: str) -> dict:
         return fallback
 
     model = get_gemini_model().removeprefix("models/").split(":", 1)[0].strip() or "gemini-2.5-flash"
-    host = "generativelanguage." + "googleapis" + ".com"
-    url = f"https://{host}/v1beta/models/{model}:generateContent"
+
+    # Auto-detect: AQ. (Vertex AI Express) vs AIza (AI Studio)
+    if api_key.startswith("AQ."):
+        host = "aiplatform." + "googleapis" + ".com"
+        url = f"https://{host}/v1/publishers/google/models/{model}:generateContent?key={api_key}"
+        use_header = False
+    else:
+        host = "generativelanguage." + "googleapis" + ".com"
+        url = f"https://{host}/v1beta/models/{model}:generateContent"
+        use_header = True
 
     prompt = (
         "You are a Telegram anti-spam moderator reviewing a user-reported message "
@@ -165,7 +178,7 @@ async def review_spam_with_gemini(text: str) -> dict:
     }
 
     try:
-        status_code, body = await _post_gemini_json(url, api_key, payload)
+        status_code, body = await _post_gemini_json(url, api_key, payload, use_header=use_header)
         if status_code != 200 or not isinstance(body, dict):
             logger.warning("Gemini review HTTP %s", status_code)
             fallback["reason"] = f"Gemini HTTP {status_code} (local extractor used)."
