@@ -33,6 +33,19 @@ async def ensure_rules_locks_columns():
         )
 
 
+async def ensure_logs_blacklist_columns():
+    if not pg_mod.pg_pool:
+        return
+    async with pg_mod.pg_pool.acquire() as conn:
+        await conn.execute(
+            """
+            ALTER TABLE groups
+            ADD COLUMN IF NOT EXISTS log_channel_id BIGINT,
+            ADD COLUMN IF NOT EXISTS blacklist TEXT[] DEFAULT '{}'
+            """
+        )
+
+
 async def fetch_all_groups():
     if not pg_mod.pg_pool:
         return []
@@ -123,6 +136,58 @@ async def save_locks(chat_id: int, locks: list[str]):
             """,
             chat_id,
             locks,
+        )
+
+
+async def fetch_all_log_channels():
+    if not pg_mod.pg_pool:
+        return []
+    await ensure_logs_blacklist_columns()
+    async with pg_mod.pg_pool.acquire() as conn:
+        return await conn.fetch(
+            "SELECT chat_id, log_channel_id FROM groups WHERE log_channel_id IS NOT NULL"
+        )
+
+
+async def save_log_channel(chat_id: int, channel_id: int | None):
+    if not pg_mod.pg_pool:
+        return
+    await ensure_logs_blacklist_columns()
+    async with pg_mod.pg_pool.acquire() as conn:
+        await conn.execute(
+            """
+            INSERT INTO groups (chat_id, log_channel_id)
+            VALUES ($1, $2)
+            ON CONFLICT (chat_id) DO UPDATE
+            SET log_channel_id = EXCLUDED.log_channel_id
+            """,
+            chat_id,
+            channel_id,
+        )
+
+
+async def fetch_all_blacklists():
+    if not pg_mod.pg_pool:
+        return []
+    await ensure_logs_blacklist_columns()
+    async with pg_mod.pg_pool.acquire() as conn:
+        return await conn.fetch("SELECT chat_id, blacklist FROM groups")
+
+
+async def save_blacklist(chat_id: int, words: list[str]):
+    if not pg_mod.pg_pool:
+        return
+    await ensure_logs_blacklist_columns()
+    async with pg_mod.pg_pool.acquire() as conn:
+        await conn.execute(
+            """
+            INSERT INTO groups (chat_id, blacklist)
+            VALUES ($1, $2)
+            ON CONFLICT (chat_id) DO UPDATE
+            SET blacklist = EXCLUDED.blacklist
+            """,
+            chat_id,
+            words,
         )
 
 
