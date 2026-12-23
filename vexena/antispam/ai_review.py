@@ -88,29 +88,53 @@ def _extract_json_block(raw_text: str) -> dict | None:
             return None
 
 
-async def _post_gemini_json(
-    url: str,
-    api_key: str,
-    payload: dict,
-    use_header: bool = True,
-) -> tuple[int, dict | None]:
-    """Pehle httpx try karta hai; Termux DNS/ConnectError aane par curl fallback use karta hai."""
-    headers = {"Content-Type": "application/json"}
-    if use_header:
-        headers["x-goog-api-key"] = api_key
+def _extract_response_text(body: dict) -> str:
+    """Interactions API aur generateContent API dono se response text nikalta hai."""
+    # 1. Interactions API: {"outputs": [{"type": "text", "text": "..."}]}
+    outputs = body.get("outputs")
+    if isinstance(outputs, list):
+        chunks = []
+        for item in outputs:
+            if isinstance(item, dict):
+                if isinstance(item.get("text"), str):
+                    chunks.append(item["text"])
+                elif isinstance(item.get("content"), str):
+                    chunks.append(item["content"])
+        if chunks:
+            return "".join(chunks).strip()
 
+    # 2. Standard generateContent API: {"candidates": [...]}
+    candidates = body.get("candidates") or []
+    parts = (((candidates[0] if candidates else {}).get("content") or {}).get("parts")) or []
+    raw_out = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict)).strip()
+    if raw_out:
+        return raw_out
+
+    # 3. Direct fallback
+    for key in ("text", "output"):
+        if isinstance(body.get(key), str):
+            return body[key].strip()
+    return ""
+
+
+async def _post_gemini_json(url: str, api_key: str, payload: dict) -> tuple[int, dict | None]:
+    """Pehle httpx try karta hai; Termux DNS/ConnectError aane par curl fallback use karta hai."""
+    headers = {
+        "x-goog-api-key": api_key,
+        "Content-Type": "application/json",
+    }
     try:
-        async with httpx.AsyncClient(timeout=12.0) as client:
+        async with httpx.AsyncClient(timeout=15.0) as client:
             resp = await client.post(url, headers=headers, json=payload)
             return resp.status_code, (resp.json() if resp.status_code == 200 else None)
     except httpx.HTTPError:
-        cmd = ["curl", "-sS", "-m", "15", "-w", "\n%{http_code}", "-H", "Content-Type: application/json"]
-        if use_header:
-            cmd.extend(["-H", f"x-goog-api-key: {api_key}"])
-        cmd.extend(["-d", json.dumps(payload), url])
-
         proc = await asyncio.create_subprocess_exec(
-            *cmd,
+            "curl", "-sS", "-m", "15",
+            "-w", "\n%{http_code}",
+            "-H", f"x-goog-api-key: {api_key}",
+            "-H", "Content-Type: application/json",
+            "-d", json.dumps(payload),
+            url,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -141,16 +165,7 @@ async def review_spam_with_gemini(text: str) -> dict:
         return fallback
 
     model = get_gemini_model().removeprefix("models/").split(":", 1)[0].strip() or "gemini-2.5-flash"
-
-    # Auto-detect: AQ. (Vertex AI Express) vs AIza (AI Studio)
-    if api_key.startswith("AQ."):
-        host = "aiplatform." + "googleapis" + ".com"
-        url = f"https://{host}/v1/publishers/google/models/{model}:generateContent?key={api_key}"
-        use_header = False
-    else:
-        host = "generativelanguage." + "googleapis" + ".com"
-        url = f"https://{host}/v1beta/models/{model}:generateContent"
-        use_header = True
+    host = "generativelanguage." + "googleapis" + ".com"
 
     prompt = (
         "You are a Telegram anti-spam moderator reviewing a user-reported message "
@@ -168,25 +183,31 @@ async def review_spam_with_gemini(text: str) -> dict:
         f"Reported message:\n\"\"\"{msg_sample}\"\"\""
     )
 
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {
-            "temperature": 0.1,
-            "maxOutputTokens": 200,
-            "responseMimeType": "application/json",
-        },
-    }
+    if api_key.startswith("AQ."):
+        url = f"https://{host}/v1beta/interactions"
+        payload = {
+            "model": model,
+            "input": prompt,
+        }
+    else:
+        url = f"https://{host}/v1beta/models/{model}:generateContent"
+        payload = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {
+                "temperature": 0.1,
+                "maxOutputTokens": 200,
+                "responseMimeType": "application/json",
+            },
+        }
 
     try:
-        status_code, body = await _post_gemini_json(url, api_key, payload, use_header=use_header)
+        status_code, body = await _post_gemini_json(url, api_key, payload)
         if status_code != 200 or not isinstance(body, dict):
             logger.warning("Gemini review HTTP %s", status_code)
             fallback["reason"] = f"Gemini HTTP {status_code} (local extractor used)."
             return fallback
 
-        candidates = body.get("candidates") or []
-        parts = (((candidates[0] if candidates else {}).get("content") or {}).get("parts")) or []
-        raw_out = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict)).strip()
+        raw_out = _extract_response_text(body)
         parsed = _extract_json_block(raw_out)
         if not parsed:
             fallback["reason"] = "Gemini response parse fail (local extractor used)."
