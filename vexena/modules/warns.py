@@ -4,20 +4,28 @@ from html import escape
 from telegram import Update, ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import TelegramError
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
-from vexena.utils.helpers import is_group_admin, can_target, full_permissions
+from vexena.utils.helpers import (
+    is_group_admin,
+    can_target,
+    full_permissions,
+    ANON_ADMIN_ID,
+    CHANNEL_BOT_ID,
+    TELEGRAM_SERVICE_ID,
+)
 from vexena.db import repo
 from vexena.modules.logs import send_log
 from vexena.modules.users import resolve_target, send_target_error, display_target
 
 WARN_LIMIT = 3
 WARN_MUTE_MINUTES = 60
+PROTECTED_IDS = {ANON_ADMIN_ID, CHANNEL_BOT_ID, TELEGRAM_SERVICE_ID}
 
 
 async def warn_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await is_group_admin(update):
         return
-    msg = update.message
-    if not msg:
+    msg, chat, admin = update.effective_message, update.effective_chat, update.effective_user
+    if not msg or not chat:
         return
 
     target_id, target_obj, label, rest_args, from_reply = await resolve_target(update, context)
@@ -34,9 +42,7 @@ async def warn_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await can_target(update, context, target_for_check, from_reply=from_reply):
         return
 
-    chat = update.effective_chat
-    admin = update.effective_user
-    admin_id = admin.id if admin else 0
+    admin_id = admin.id if admin and admin.id != ANON_ADMIN_ID else 0
     reason = " ".join(rest_args) if rest_args else "Rule break"
     safe_reason = escape(reason)
     who = display_target(target_id, label)
@@ -112,9 +118,18 @@ async def warn_action_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     target_id = int(parts[2])
     safe_admin = escape(admin_user.first_name or "Admin")
 
-    if target_id == context.bot.id or target_id == admin_user.id:
+    if target_id in (context.bot.id, admin_user.id, chat.id) | PROTECTED_IDS:
         await query.answer("Is user par action nahi le sakte.", show_alert=True)
         return
+
+    if action == "ban":
+        try:
+            t_member = await chat.get_member(target_id)
+            if t_member.status in ("administrator", "creator"):
+                await query.answer("Target ab Group Admin/Owner hai, ban nahi kar sakte!", show_alert=True)
+                return
+        except TelegramError:
+            pass
 
     await query.answer()
 
@@ -145,7 +160,7 @@ async def warn_action_callback(update: Update, context: ContextTypes.DEFAULT_TYP
 
 async def warns_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
-    msg = update.message
+    msg = update.effective_message
     if not msg or not chat or chat.type == "private":
         if msg:
             await msg.reply_text("Yeh command sirf <b>Groups</b> mein kaam karta hai.", parse_mode="HTML")
@@ -160,23 +175,24 @@ async def warns_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         who = display_target(target_id, label)
     else:
         user = update.effective_user
-        if not user:
+        if not user or user.id in PROTECTED_IDS:
+            await msg.reply_text(
+                "Format: reply karke <code>/warns</code>, <code>/warns @username</code>, ya <code>/warns user_id</code>",
+                parse_mode="HTML",
+            )
             return
         target_id = user.id
         who = f"<b>{escape(user.first_name or 'User')}</b>"
 
     count = await repo.get_warns(chat.id, target_id)
-    await msg.reply_text(
-        f"{who} ke warnings: <code>{count}/{WARN_LIMIT}</code>",
-        parse_mode="HTML",
-    )
+    await msg.reply_text(f"{who} ke warnings: <code>{count}/{WARN_LIMIT}</code>", parse_mode="HTML")
 
 
 async def resetwarns_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await is_group_admin(update):
         return
-    msg = update.message
-    if not msg:
+    msg, chat, admin = update.effective_message, update.effective_chat, update.effective_user
+    if not msg or not chat:
         return
 
     target_id, target_obj, label, _, _ = await resolve_target(update, context)
@@ -188,10 +204,11 @@ async def resetwarns_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
     if await send_target_error(msg, target_id, label, usage):
         return
+    if target_id == chat.id or target_id in PROTECTED_IDS:
+        await msg.reply_text("⚠️ Channel ya Anonymous Admin par warnings nahi hote.")
+        return
 
-    chat = update.effective_chat
-    admin = update.effective_user
-    admin_id = admin.id if admin else 0
+    admin_id = admin.id if admin and admin.id != ANON_ADMIN_ID else 0
     await repo.reset_warns(chat.id, target_id)
     asyncio.create_task(repo.log_action(chat.id, admin_id, target_id, "resetwarns", "Cleared by admin"))
     asyncio.create_task(send_log(context.bot, chat, admin, "resetwarns", target_obj or target_id, "Cleared by admin"))
