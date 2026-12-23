@@ -176,7 +176,7 @@ async def watchlist_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
             send_log(context.bot, chat, admin_user, "watchlist_ignore", target_id, "Ignored (10m alert cooldown)")
         )
         await query.edit_message_text(
-            f"✅ Ignored by <b>{safe_admin}</b> (agle 10 min is user ka alert nahi aayega).",
+            f"✅ Ignored by <b>{safe_admin}</b> (agle 10 min is user ka repeat alert nahi aayega).",
             parse_mode="HTML",
         )
 
