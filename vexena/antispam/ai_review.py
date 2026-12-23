@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import re
@@ -87,6 +88,36 @@ def _extract_json_block(raw_text: str) -> dict | None:
             return None
 
 
+async def _post_gemini_json(url: str, api_key: str, payload: dict) -> tuple[int, dict | None]:
+    """Pehle httpx try karta hai; Termux DNS/ConnectError aane par curl fallback use karta hai."""
+    try:
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            resp = await client.post(
+                url,
+                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                json=payload,
+            )
+            return resp.status_code, (resp.json() if resp.status_code == 200 else None)
+    except httpx.HTTPError:
+        proc = await asyncio.create_subprocess_exec(
+            "curl", "-sS", "-m", "15",
+            "-w", "\n%{http_code}",
+            "-H", f"x-goog-api-key: {api_key}",
+            "-H", "Content-Type: application/json",
+            "-d", json.dumps(payload),
+            url,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await proc.communicate()
+        if proc.returncode != 0:
+            raise RuntimeError(stderr.decode("utf-8", errors="ignore").strip() or f"curl exit {proc.returncode}")
+        out = stdout.decode("utf-8", errors="ignore").rsplit("\n", 1)
+        body_str = out[0].strip() if len(out) == 2 else ""
+        code = int(out[1].strip()) if len(out) == 2 and out[1].strip().isdigit() else 0
+        return code, (json.loads(body_str) if code == 200 and body_str else None)
+
+
 async def review_spam_with_gemini(text: str) -> dict:
     """Gemini REST API se reported message review karta hai (timeout/error par local fallback)."""
     msg_sample = (text or "")[:1000].strip()
@@ -134,22 +165,12 @@ async def review_spam_with_gemini(text: str) -> dict:
     }
 
     try:
-        transport = httpx.AsyncHTTPTransport(local_address="0.0.0.0", retries=2)
-        async with httpx.AsyncClient(timeout=15.0, transport=transport) as client:
-            resp = await client.post(
-                url,
-                headers={
-                    "x-goog-api-key": api_key,
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-            )
-        if resp.status_code != 200:
-            logger.warning("Gemini review HTTP %s", resp.status_code)
-            fallback["reason"] = f"Gemini HTTP {resp.status_code} (local extractor used)."
+        status_code, body = await _post_gemini_json(url, api_key, payload)
+        if status_code != 200 or not isinstance(body, dict):
+            logger.warning("Gemini review HTTP %s", status_code)
+            fallback["reason"] = f"Gemini HTTP {status_code} (local extractor used)."
             return fallback
 
-        body = resp.json()
         candidates = body.get("candidates") or []
         parts = (((candidates[0] if candidates else {}).get("content") or {}).get("parts")) or []
         raw_out = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict)).strip()
