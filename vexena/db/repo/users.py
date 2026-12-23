@@ -120,3 +120,25 @@ async def get_user_by_id(user_id: int):
             "SELECT user_id, username, first_name FROM users WHERE user_id = $1",
             user_id,
         )
+
+
+async def get_users_by_ids(user_ids: list[int]) -> dict[int, dict]:
+    """Batch lookup: {user_id: {'username': str|None, 'first_name': str|None}}."""
+    if not pg_mod.pg_pool or not user_ids:
+        return {}
+    clean_ids = list({uid for uid in user_ids if isinstance(uid, int) and not isinstance(uid, bool) and uid > 0})
+    if not clean_ids:
+        return {}
+    await ensure_users_table()
+    async with pg_mod.pg_pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT user_id, username, first_name FROM users WHERE user_id = ANY($1::bigint[])",
+            clean_ids,
+        )
+        return {
+            row["user_id"]: {
+                "username": row["username"],
+                "first_name": row["first_name"],
+            }
+            for row in rows
+        }
