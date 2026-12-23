@@ -1,4 +1,5 @@
 import asyncio
+import math
 import re
 import time
 from html import escape
@@ -33,6 +34,28 @@ from vexena.antispam.core import (
 )
 
 PROTECTED_IDS = {ANON_ADMIN_ID, CHANNEL_BOT_ID, TELEGRAM_SERVICE_ID}
+MIN_TRUST_SCORE = -100
+MAX_TRUST_SCORE = 1000
+SPAMWORDS_PER_PAGE = 25
+
+
+def _parse_signed_int(raw: str) -> int | None:
+    s = raw.strip()
+    body = s[1:] if s.startswith(("-", "+")) else s
+    if body.isascii() and body.isdigit():
+        return int(s)
+    return None
+
+
+def _trust_badge_emoji(score: int) -> str:
+    label = core.get_trust_badge(score)
+    if label == "Trusted":
+        return "🟢 Trusted"
+    if label == "Neutral":
+        return "🟡 Neutral"
+    if label == "Low Trust":
+        return "🟠 Low Trust"
+    return "🔴 Watchlist"
 
 
 async def antispam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -58,7 +81,8 @@ async def antispam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"• <b>Learned Patterns:</b> <code>{len(core.LEARNED_SPAM_SETS)}</code>\n"
             f"• <b>Whitelisted Items:</b> <code>{len(core.WHITELIST[chat.id])}</code>\n"
             "Commands: <code>/antispam on</code> | <code>off</code> | <code>reload</code> | "
-            "<code>unlock</code> | <code>/allow &lt;domain&gt;</code> | <code>/reportspam</code>",
+            "<code>unlock</code> | <code>/allow</code> | <code>/reportspam</code> | "
+            "<code>/spamwords</code> | <code>/rmspamword</code>",
             parse_mode="HTML",
         )
         return
@@ -164,6 +188,7 @@ async def reportspam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ):
         key = (chat.id, target_user.id)
         core.USER_TRUST[key] -= 5
+        core.clear_trust_dirty(key)
         asyncio.create_task(repo.save_user_trust(chat.id, target_user.id, core.USER_TRUST[key]))
         log_target = target_user
 
@@ -180,6 +205,106 @@ async def reportspam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     status = "aur MongoDB + <code>spam_words.txt</code> mein save kar liya!" if saved else "(pattern already known / updated!)"
     await msg.reply_text(f"🧠 <b>Learned New Spam!</b> Message delete kar diya {status}", parse_mode="HTML")
+
+
+async def spamwords_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await is_group_admin(update):
+        return
+    msg = update.effective_message
+    if not msg:
+        return
+
+    keywords = core.SCAM_KEYWORDS
+    if not keywords:
+        await msg.reply_text("Abhi koi spam keyword loaded nahi hai.")
+        return
+
+    page = 1
+    query = ""
+    if context.args:
+        first = context.args[0].strip()
+        if first.isascii() and first.isdigit():
+            page = max(1, int(first))
+        else:
+            query = " ".join(context.args).strip().lower()
+
+    if query:
+        matched = [k for k in keywords if query in k]
+        if not matched:
+            await msg.reply_text(
+                f"🔍 <code>{escape(query)}</code> se matching koi spam keyword nahi mila.",
+                parse_mode="HTML",
+            )
+            return
+        shown = matched[:SPAMWORDS_PER_PAGE]
+        lines = [f"• <code>{escape(k)}</code>" for k in shown]
+        extra = f"\n<i>...aur {len(matched) - len(shown)} more matches.</i>" if len(matched) > len(shown) else ""
+        await msg.reply_text(
+            f"🔍 <b>Spam Keywords Match ({len(matched)}):</b>\n"
+            + "\n".join(lines)
+            + extra
+            + "\n\n<i>Hatane ke liye: <code>/rmspamword &lt;exact phrase&gt;</code></i>",
+            parse_mode="HTML",
+        )
+        return
+
+    total = len(keywords)
+    total_pages = max(1, math.ceil(total / SPAMWORDS_PER_PAGE))
+    page = min(page, total_pages)
+    start = (page - 1) * SPAMWORDS_PER_PAGE
+    chunk = keywords[start : start + SPAMWORDS_PER_PAGE]
+    lines = [f"• <code>{escape(k)}</code>" for k in chunk]
+
+    await msg.reply_text(
+        f"🧾 <b>Global Spam Keywords ({total})</b> — Page <code>{page}/{total_pages}</code>:\n"
+        + "\n".join(lines)
+        + "\n\n<i>Page badlo: <code>/spamwords 2</code> | Search: <code>/spamwords &lt;word&gt;</code>\n"
+        + "Delete: <code>/rmspamword &lt;word&gt;</code></i>",
+        parse_mode="HTML",
+    )
+
+
+async def rmspamword_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await is_group_admin(update):
+        return
+    msg, chat, admin = update.effective_message, update.effective_chat, update.effective_user
+    if not msg or not chat:
+        return
+    if not context.args:
+        await msg.reply_text(
+            "Format: <code>/rmspamword &lt;word ya phrase&gt;</code>\n"
+            "<i>Exact spelling dekhne ke liye: <code>/spamwords &lt;search&gt;</code></i>",
+            parse_mode="HTML",
+        )
+        return
+
+    phrase = " ".join(context.args).strip().lower()
+    ram_rm, file_rm, mongo_rm = await core.remove_spam_phrase(phrase)
+    if not (ram_rm or file_rm or mongo_rm):
+        await msg.reply_text(
+            f"⚠️ <code>{escape(phrase)}</code> spam keywords list mein nahi mila.\n"
+            "<i>Search karne ke liye <code>/spamwords</code> use karo.</i>",
+            parse_mode="HTML",
+        )
+        return
+
+    sources = []
+    if ram_rm:
+        sources.append("RAM")
+    if file_rm:
+        sources.append("spam_words.txt")
+    if mongo_rm:
+        sources.append("MongoDB")
+    source_str = " + ".join(sources)
+
+    admin_id = admin.id if admin and admin.id != ANON_ADMIN_ID else 0
+    asyncio.create_task(repo.log_action(chat.id, admin_id, None, "rmspamword", f"{phrase} ({source_str})"))
+    asyncio.create_task(send_log(context.bot, chat, admin, "rmspamword", None, f"Removed: {phrase} ({source_str})"))
+    await msg.reply_text(
+        f"✅ <code>{escape(phrase)}</code> spam list se hata diya gaya ({escape(source_str)}).\n"
+        f"<i>Ab total keywords: <code>{len(core.SCAM_KEYWORDS)}</code> (global list).</i>",
+        parse_mode="HTML",
+    )
 
 
 async def trust_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -207,15 +332,125 @@ async def trust_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         who = f"<b>{escape(user.first_name or 'User')}</b>"
 
     score = core.USER_TRUST[(chat.id, target_id)]
-    badge = "🟢 Trusted" if score >= 20 else ("🟡 Neutral" if score >= 0 else "🔴 Watchlist")
+    badge = _trust_badge_emoji(score)
     await msg.reply_text(f"{who} ka Trust Score: <code>{score}</code> ({badge})", parse_mode="HTML")
+
+
+async def settrust_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await is_group_admin(update):
+        return
+    msg, chat, admin = update.effective_message, update.effective_chat, update.effective_user
+    if not msg or not chat:
+        return
+
+    target_id, target_obj, label, rest_args, _ = await resolve_target(update, context)
+    usage = (
+        "Format:\n"
+        "• Reply karke <code>/settrust &lt;score&gt;</code>\n"
+        "• <code>/settrust @username &lt;score&gt;</code>\n"
+        "• <code>/settrust 123456789 &lt;score&gt;</code>"
+    )
+    if await send_target_error(msg, target_id, label, usage):
+        return
+    if target_id == chat.id or target_id == context.bot.id or target_id in PROTECTED_IDS:
+        await msg.reply_text("⚠️ Bot, Channel ya Anonymous Admin ka trust score set nahi ho sakta.")
+        return
+    if target_obj and target_obj.is_bot:
+        await msg.reply_text("⚠️ Bots ka trust score set nahi hota.")
+        return
+    try:
+        member = await chat.get_member(target_id)
+        if member.user.is_bot:
+            await msg.reply_text("⚠️ Bots ka trust score set nahi hota.")
+            return
+    except TelegramError:
+        pass
+
+    if not rest_args:
+        await msg.reply_text(usage, parse_mode="HTML")
+        return
+
+    new_score = _parse_signed_int(rest_args[0])
+    if new_score is None or new_score < MIN_TRUST_SCORE or new_score > MAX_TRUST_SCORE:
+        await msg.reply_text(
+            f"⚠️ Score ek valid number hona chahiye (<code>{MIN_TRUST_SCORE}</code> se <code>{MAX_TRUST_SCORE}</code> ke beech).",
+            parse_mode="HTML",
+        )
+        return
+
+    key = (chat.id, target_id)
+    old_score = core.USER_TRUST[key]
+    core.USER_TRUST[key] = new_score
+    core.clear_trust_dirty(key)
+
+    clear_wl = new_score > core.WATCHLIST_THRESHOLD
+    if clear_wl:
+        core.WATCHLIST_PROMPT_OPEN[key] = False
+        core.WATCHLIST_COOLDOWN[key] = 0
+    await repo.save_user_trust(chat.id, target_id, new_score, 0 if clear_wl else None)
+
+    admin_id = admin.id if admin and admin.id != ANON_ADMIN_ID else 0
+    detail = f"{old_score} -> {new_score}"
+    asyncio.create_task(repo.log_action(chat.id, admin_id, target_id, "settrust", detail))
+    asyncio.create_task(send_log(context.bot, chat, admin, "settrust", target_obj or target_id, detail))
+
+    badge = _trust_badge_emoji(new_score)
+    await msg.reply_text(
+        f"✅ {display_target(target_id, label)} ka Trust Score update ho gaya: "
+        f"<code>{old_score}</code> → <code>{new_score}</code> ({badge}, DB synced).",
+        parse_mode="HTML",
+    )
+
+
+async def resettrust_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await is_group_admin(update):
+        return
+    msg, chat, admin = update.effective_message, update.effective_chat, update.effective_user
+    if not msg or not chat:
+        return
+
+    target_id, target_obj, label, _, _ = await resolve_target(update, context)
+    usage = (
+        "Format:\n"
+        "• Reply karke <code>/resettrust</code>\n"
+        "• <code>/resettrust @username</code>\n"
+        "• <code>/resettrust 123456789</code>"
+    )
+    if await send_target_error(msg, target_id, label, usage):
+        return
+    if target_id == chat.id or target_id == context.bot.id or target_id in PROTECTED_IDS:
+        await msg.reply_text("⚠️ Bot, Channel ya Anonymous Admin ka trust score reset nahi ho sakta.")
+        return
+
+    key = (chat.id, target_id)
+    old_score = core.USER_TRUST[key]
+    core.USER_TRUST[key] = 0
+    core.clear_trust_dirty(key)
+    core.WATCHLIST_PROMPT_OPEN[key] = False
+    core.WATCHLIST_COOLDOWN[key] = 0
+    await repo.save_user_trust(chat.id, target_id, 0, 0)
+
+    admin_id = admin.id if admin and admin.id != ANON_ADMIN_ID else 0
+    detail = f"{old_score} -> 0"
+    asyncio.create_task(repo.log_action(chat.id, admin_id, target_id, "resettrust", detail))
+    asyncio.create_task(send_log(context.bot, chat, admin, "resettrust", target_obj or target_id, detail))
+
+    await msg.reply_text(
+        f"✅ {display_target(target_id, label)} ka Trust Score reset ho gaya: "
+        f"<code>{old_score}</code> → <code>0</code> (🟡 Neutral, DB synced).",
+        parse_mode="HTML",
+    )
 
 
 def register_handlers(app: Application):
     app.add_handler(CommandHandler("antispam", antispam_cmd))
     app.add_handler(CommandHandler("allow", allow_cmd))
     app.add_handler(CommandHandler("reportspam", reportspam_cmd))
+    app.add_handler(CommandHandler("spamwords", spamwords_cmd))
+    app.add_handler(CommandHandler("rmspamword", rmspamword_cmd))
     app.add_handler(CommandHandler("trust", trust_cmd))
+    app.add_handler(CommandHandler("settrust", settrust_cmd))
+    app.add_handler(CommandHandler("resettrust", resettrust_cmd))
     app.add_handler(CallbackQueryHandler(watchers.raid_permission_callback, pattern="^raid_"))
     app.add_handler(CallbackQueryHandler(watchers.watchlist_callback, pattern="^wl_"))
     app.add_handler(
