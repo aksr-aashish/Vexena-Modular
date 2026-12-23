@@ -5,10 +5,18 @@ from datetime import timedelta
 from html import escape
 from telegram import Update, ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import TelegramError
-from telegram.ext import ContextTypes
+from telegram.ext import ContextTypes, ApplicationHandlerStop
 from vexena.db import repo
 from vexena.modules.logs import send_log
 from vexena.antispam import core
+from vexena.utils.helpers import (
+    ANON_ADMIN_ID,
+    CHANNEL_BOT_ID,
+    TELEGRAM_SERVICE_ID,
+    is_anon_admin_message,
+)
+
+PROTECTED_IDS = {ANON_ADMIN_ID, CHANNEL_BOT_ID, TELEGRAM_SERVICE_ID}
 
 
 async def raid_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -27,6 +35,9 @@ async def raid_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
         or core.RAID_PROMPT_OPEN.get(chat.id, False)
     ):
         return
+
+    if len(core.JOIN_TRACKER) > 500:
+        core.JOIN_TRACKER.clear()
 
     joins = core.JOIN_TRACKER[chat.id]
     for _ in msg.new_chat_members:
@@ -125,8 +136,21 @@ async def watchlist_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await query.answer("Invalid action.", show_alert=True)
         return
 
-    await query.answer()
     action, target_id = parts[1], int(parts[2])
+    if action == "mute" and target_id in (chat.id, context.bot.id) | PROTECTED_IDS:
+        await query.answer("Is account ko mute nahi kar sakte.", show_alert=True)
+        return
+
+    if action == "mute":
+        try:
+            t_member = await chat.get_member(target_id)
+            if t_member.status in ("administrator", "creator"):
+                await query.answer("Target ab Admin/Owner hai, mute nahi kar sakte!", show_alert=True)
+                return
+        except TelegramError:
+            pass
+
+    await query.answer()
     key = (chat.id, target_id)
     core.WATCHLIST_PROMPT_OPEN[key] = False
     cooldown_until = time.time() + core.WATCHLIST_COOLDOWN_SECS
@@ -159,81 +183,100 @@ async def watchlist_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 async def spam_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg, user, chat = update.effective_message, update.effective_user, update.effective_chat
-    if not msg or not user or not chat or chat.type == "private" or not core.is_enabled(chat.id):
+    if not msg or not chat or chat.type == "private" or not core.is_enabled(chat.id):
+        return
+    if not user and not msg.sender_chat:
         return
 
-    # Anonymous Admin & linked channel auto-forwards bypass
-    if msg.sender_chat and (msg.sender_chat.id == chat.id or getattr(msg, "is_automatic_forward", False)):
+    # Anonymous Admin, linked channel auto-forwards, aur Telegram system bypass
+    if is_anon_admin_message(update) or getattr(msg, "is_automatic_forward", False):
+        return
+    if user and (user.id == context.bot.id or user.id == TELEGRAM_SERVICE_ID):
         return
 
-    admin_ids, _ = await core.get_cached_admins(chat)
-    if user.id in admin_ids:
-        return
+    is_channel_sender = bool(msg.sender_chat and msg.sender_chat.id != chat.id)
+    if not is_channel_sender and user:
+        admin_ids, _ = await core.get_cached_admins(chat)
+        if user.id in admin_ids:
+            return
 
     now = time.time()
     if now < core.RAID_LOCK_UNTIL.get(chat.id, 0):
         try:
             await msg.delete()
+            raise ApplicationHandlerStop
         except TelegramError:
-            pass
-        return
+            return
 
-    text = (msg.text or msg.caption or "").strip()
-    key = (chat.id, user.id)
+    actor_id = msg.sender_chat.id if is_channel_sender else user.id
+    key = (chat.id, actor_id)
+
     if len(core.FLOOD_TRACKER) > core.MAX_TRACKER_SIZE:
         core.FLOOD_TRACKER.clear()
     if len(core.DUP_TRACKER) > core.MAX_TRACKER_SIZE:
         core.DUP_TRACKER.clear()
 
+    async def _penalize(penalty: int, reason: str):
+        if is_channel_sender:
+            await core.delete_channel_spam(context.bot, chat, msg, reason)
+        else:
+            await core.apply_penalty(context.bot, chat, user, msg, key, penalty, reason)
+        raise ApplicationHandlerStop
+
+    # 1. Flood Check
     history = core.FLOOD_TRACKER[key]
     history.append(now)
     if len(history) >= core.FLOOD_LIMIT and (now - history[0]) <= core.FLOOD_WINDOW:
         history.clear()
-        await core.apply_penalty(context.bot, chat, user, msg, key, 3, "flooding")
-        return
+        await _penalize(3, "flooding")
 
+    text = (msg.text or msg.caption or "").strip()
     if not text:
         return
 
     sample_text = text[:500]
+    lower_text = sample_text.lower()
     clean_text = core.normalize_text(sample_text)
-    compact_text = re.sub(r"\s+", "", clean_text)
-
+    dup_text = core.normalize_dup_text(sample_text)
     wl = core.WHITELIST.get(chat.id)
-    if wl and any(w in clean_text for w in wl):
-        core.USER_TRUST[key] += 1
-        return
 
-    if core.has_hidden_link(msg) or core.LINK_PATTERN.search(clean_text) or core.LINK_PATTERN.search(compact_text):
-        await core.apply_penalty(context.bot, chat, user, msg, key, 2, "unauthorized/hidden link")
-        return
+    # 2. Link Check (whitelist sirf matching domains ko allow karti hai, baaki checks bypass nahi honge)
+    if core.has_unwhitelisted_link(msg, clean_text, wl):
+        await _penalize(2, "unauthorized/hidden link")
 
-    dup = core.DUP_TRACKER.get(key)
-    if dup and dup["text"] == clean_text:
-        dup["count"] += 1
-        if dup["count"] >= core.DUP_LIMIT:
-            await core.apply_penalty(context.bot, chat, user, msg, key, 2, "duplicate spam")
-            return
-    else:
-        core.DUP_TRACKER[key] = {"text": clean_text, "count": 1}
+    # 3. Unicode-Safe Duplicate Check (Hindi/emoji safe)
+    if dup_text:
+        dup = core.DUP_TRACKER.get(key)
+        if dup and dup["text"] == dup_text:
+            dup["count"] += 1
+            if dup["count"] >= core.DUP_LIMIT:
+                await _penalize(2, "duplicate spam")
+        else:
+            core.DUP_TRACKER[key] = {"text": dup_text, "count": 1}
 
+    # 4. Caps & Emoji Bomb Check
     if core.is_caps_spam(sample_text):
-        await core.apply_penalty(context.bot, chat, user, msg, key, 1, "excessive CAPS spam")
-        return
+        await _penalize(1, "excessive CAPS spam")
 
     if core.is_emoji_bomb(sample_text):
-        await core.apply_penalty(context.bot, chat, user, msg, key, 1, "emoji bomb spam")
-        return
+        await _penalize(1, "emoji bomb spam")
 
-    if core.KW_PATTERN and core.KW_PATTERN.search(clean_text):
+    # 5. Scam Keywords (ASCII normalized + original Unicode/Hindi)
+    if core.KW_PATTERN and (
+        core.KW_PATTERN.search(clean_text)
+        or (lower_text != clean_text and core.KW_PATTERN.search(lower_text))
+    ):
         words = core.extract_words(clean_text)
-        core.LEARNED_SPAM_SETS.append(words)
-        asyncio.create_task(repo.save_learned_pattern(words))
-        await core.apply_penalty(context.bot, chat, user, msg, key, 3, "suspected spam keyword")
-        return
+        if words:
+            core.LEARNED_SPAM_SETS.append(words)
+            asyncio.create_task(repo.save_learned_pattern(words))
+        await _penalize(3, "suspected spam keyword")
 
+    # 6. Self-Learning Similarity Check
     if core.is_similar_to_learned_spam(clean_text):
-        await core.apply_penalty(context.bot, chat, user, msg, key, 2, "matched learned spam pattern")
+        await _penalize(2, "matched learned spam pattern")
+
+    if is_channel_sender:
         return
 
     if core.USER_TRUST[key] <= core.WATCHLIST_THRESHOLD:
