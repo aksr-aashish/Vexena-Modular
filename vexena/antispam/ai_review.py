@@ -32,6 +32,16 @@ def _clean_phrase(raw: str) -> str:
     return s
 
 
+def _trim_word_boundary(text: str, max_len: int = 45) -> str:
+    """Words ko beech se kate bina max_len tak trim karta hai (Hindi/Unicode safe)."""
+    s = re.sub(r"\s+", " ", (text or "")).strip()
+    if len(s) <= max_len:
+        return s
+    cut = s[:max_len]
+    last_space = cut.rfind(" ")
+    return cut[:last_space].strip() if last_space > 0 else cut.strip()
+
+
 def local_extract_phrase(text: str) -> str:
     """AI unavailable hone par message se clean 2-4 word fallback phrase nikalta hai."""
     sample = (text or "")[:500].strip()
@@ -43,7 +53,7 @@ def local_extract_phrase(text: str) -> str:
         .decode("ascii")
         .lower()
     )
-    if ascii_norm:
+    if ascii_norm.strip():
         words = [
             w
             for w in re.findall(r"[a-z0-9]{4,}", ascii_norm)
@@ -52,8 +62,8 @@ def local_extract_phrase(text: str) -> str:
         unique = list(dict.fromkeys(words))
         if unique:
             return _clean_phrase(" ".join(unique[:4]))
-        return _clean_phrase(ascii_norm[:45])
-    return _clean_phrase(sample[:45])
+        return _clean_phrase(_trim_word_boundary(ascii_norm, 45))
+    return _clean_phrase(_trim_word_boundary(sample, 45))
 
 
 def _extract_json_block(raw_text: str) -> dict | None:
