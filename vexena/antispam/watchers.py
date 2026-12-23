@@ -1,5 +1,4 @@
 import asyncio
-import re
 import time
 from datetime import timedelta
 from html import escape
@@ -15,6 +14,7 @@ from vexena.utils.helpers import (
     CHANNEL_BOT_ID,
     TELEGRAM_SERVICE_ID,
     is_anon_admin_message,
+    is_bot_staff,
 )
 
 PROTECTED_IDS = {ANON_ADMIN_ID, CHANNEL_BOT_ID, TELEGRAM_SERVICE_ID}
@@ -27,12 +27,11 @@ async def raid_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     now = time.time()
     for member in msg.new_chat_members:
-        if (
-            not member.is_bot
-            and not is_approved(chat.id, member.id)
-            and core.USER_TRUST.get((chat.id, member.id), 0) <= core.WATCHLIST_THRESHOLD
-        ):
-            await core.notify_admins_watchlist(context.bot, chat, member, "Watchlist user rejoined group")
+        if member.is_bot or is_approved(chat.id, member.id):
+            continue
+        eff_score, _, _ = core.get_effective_trust(chat.id, member.id, now)
+        if eff_score <= core.WATCHLIST_THRESHOLD:
+            await core.notify_admins_watchlist(context.bot, chat, member, "Watchlist user joined group")
 
     if (
         now < core.RAID_COOLDOWN_UNTIL.get(chat.id, 0)
@@ -122,7 +121,7 @@ async def raid_permission_callback(update: Update, context: ContextTypes.DEFAULT
         )
 
 
-async def watchlist_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def _handle_group_mod_callback(update: Update, context: ContextTypes.DEFAULT_TYPE, is_watchlist: bool):
     query = update.callback_query
     if not query or not query.message or not query.data:
         return
@@ -142,62 +141,193 @@ async def watchlist_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
 
     action, target_id = parts[1], int(parts[2])
-    if action == "mute" and target_id in {chat.id, context.bot.id} | PROTECTED_IDS:
-        await query.answer("Is account ko mute nahi kar sakte.", show_alert=True)
+    if action in ("mute", "ban") and target_id in {chat.id, context.bot.id, admin_user.id} | PROTECTED_IDS:
+        await query.answer("Is account par yeh action nahi le sakte.", show_alert=True)
         return
 
-    if action == "mute":
+    if action in ("mute", "ban"):
         try:
             t_member = await chat.get_member(target_id)
             if t_member.status in ("administrator", "creator"):
-                await query.answer("Target ab Admin/Owner hai, mute nahi kar sakte!", show_alert=True)
+                await query.answer("Target ab Admin/Owner hai, action nahi le sakte!", show_alert=True)
                 return
         except TelegramError:
             pass
 
     await query.answer()
     key = (chat.id, target_id)
-    core.WATCHLIST_PROMPT_OPEN[key] = False
-    cooldown_until = time.time() + core.WATCHLIST_COOLDOWN_SECS
-    core.WATCHLIST_COOLDOWN[key] = cooldown_until
-    core.clear_trust_dirty(key)
     safe_admin = escape(admin_user.first_name or "Admin")
+    tag = "Watchlist" if is_watchlist else "ReportSpam"
+
+    if is_watchlist:
+        core.WATCHLIST_PROMPT_OPEN[key] = False
+        cooldown_until = time.time() + core.WATCHLIST_COOLDOWN_SECS
+        core.WATCHLIST_COOLDOWN[key] = cooldown_until
+        asyncio.create_task(repo.save_watchlist_cooldown(chat.id, target_id, cooldown_until))
 
     if action == "mute":
-        asyncio.create_task(repo.save_user_trust(chat.id, target_id, core.USER_TRUST[key], cooldown_until))
         try:
             await chat.restrict_member(
                 target_id, ChatPermissions(can_send_messages=False), until_date=timedelta(minutes=30)
             )
-            asyncio.create_task(repo.log_action(chat.id, admin_user.id, target_id, "mute", "Watchlist mute 30m"))
-            asyncio.create_task(send_log(context.bot, chat, admin_user, "mute", target_id, "Watchlist mute (30m)"))
+            asyncio.create_task(repo.log_action(chat.id, admin_user.id, target_id, "mute", f"{tag} mute 30m"))
+            asyncio.create_task(send_log(context.bot, chat, admin_user, "mute", target_id, f"{tag} mute (30m)"))
             await query.edit_message_text(
                 f"🔇 User <code>{target_id}</code> ko <b>{safe_admin}</b> ne 30 min ke liye mute kar diya.",
                 parse_mode="HTML",
             )
         except TelegramError as e:
             await query.edit_message_text(f"Mute nahi ho paya: {escape(e.message)}", parse_mode="HTML")
+    elif action == "ban":
+        try:
+            await chat.ban_member(target_id)
+            asyncio.create_task(repo.log_action(chat.id, admin_user.id, target_id, "ban", f"{tag} ban"))
+            asyncio.create_task(send_log(context.bot, chat, admin_user, "ban", target_id, f"{tag} ban"))
+            await query.edit_message_text(
+                f"🔨 User <code>{target_id}</code> ko <b>{safe_admin}</b> ne ban kar diya.",
+                parse_mode="HTML",
+            )
+        except TelegramError as e:
+            await query.edit_message_text(f"Ban nahi ho paya: {escape(e.message)}", parse_mode="HTML")
     elif action == "ign":
-        old_score = core.USER_TRUST[key]
-        if old_score < 0:
-            core.USER_TRUST[key] = 0
-        new_score = core.USER_TRUST[key]
-        asyncio.create_task(repo.save_user_trust(chat.id, target_id, new_score, cooldown_until))
-        note = f"Ignored; trust {old_score} -> {new_score}"
-        asyncio.create_task(repo.log_action(chat.id, admin_user.id, target_id, "watchlist_ignore", note))
+        if is_watchlist:
+            g_score = core.get_global_score(target_id)
+            await core.set_temp_override(chat.id, target_id, 0, core.IGNORE_OVERRIDE_SECS, admin_user.id)
+            note = f"Ignored; 24h local temp override 0 (global unchanged: {g_score})"
+            asyncio.create_task(repo.log_action(chat.id, admin_user.id, target_id, "watchlist_ignore", note))
+            asyncio.create_task(send_log(context.bot, chat, admin_user, "watchlist_ignore", target_id, note))
+            await query.edit_message_text(
+                f"✅ Ignored by <b>{safe_admin}</b>\n"
+                f"• Is group mein <b>24h temp score <code>0</code></b> laga diya gaya.\n"
+                f"• Global Trust unchanged: <code>{g_score}</code> (baaki groups par wahi lagu rahega).",
+                parse_mode="HTML",
+            )
+        else:
+            asyncio.create_task(
+                repo.log_action(chat.id, admin_user.id, target_id, "reportspam_ignore", "Known spam alert ignored")
+            )
+            asyncio.create_task(
+                send_log(context.bot, chat, admin_user, "reportspam_ignore", target_id, "Known spam alert ignored")
+            )
+            await query.edit_message_text(
+                f"✅ Alert ignored by <b>{safe_admin}</b> (global score &amp; keywords unchanged).",
+                parse_mode="HTML",
+            )
+
+
+async def watchlist_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await _handle_group_mod_callback(update, context, is_watchlist=True)
+
+
+async def reportspam_group_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await _handle_group_mod_callback(update, context, is_watchlist=False)
+
+
+async def spam_review_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """OWNER_LOG_GROUP_ID mein /reportspam ke Approve / Approve+Penalty / Deny buttons."""
+    query = update.callback_query
+    if not query or not query.message or not query.data:
+        return
+
+    staff = query.from_user
+    if not staff or not is_bot_staff(staff.id):
+        await query.answer("Sirf Bot Owner ya Bot Mods yeh button daba sakte hain!", show_alert=True)
+        return
+
+    parts = query.data.split("_", 2)
+    if len(parts) != 3:
+        await query.answer("Invalid report action.", show_alert=True)
+        return
+
+    action, report_id = parts[1], parts[2]
+    if action not in ("ok", "pen", "no"):
+        await query.answer("Invalid action.", show_alert=True)
+        return
+
+    existing = await repo.get_spam_report(report_id)
+    if not existing:
+        await query.answer("Report record DB mein nahi mila.", show_alert=True)
+        return
+    if existing.get("status") != "pending":
+        await query.answer(f"Yeh report pehle hi '{existing.get('status')}' ho chuka hai.", show_alert=True)
+        return
+
+    phrase = str(existing.get("suggested_phrase") or "").strip().lower()
+    new_status = "denied" if action == "no" else ("approved_penalty" if action == "pen" else "approved")
+    resolved = await repo.resolve_spam_report(report_id, new_status, staff.id, phrase if action != "no" else "")
+    if not resolved:
+        await query.answer("Kisi aur mod ne abhi-abhi decide kar diya.", show_alert=True)
+        return
+
+    await query.answer()
+    staff_name = escape(staff.first_name or str(staff.id))
+    src_chat_id = int(resolved.get("chat_id") or 0)
+    target_id = resolved.get("target_id")
+    is_channel = bool(resolved.get("is_channel"))
+    preview = escape(str(resolved.get("text") or "")[:300])
+
+    try:
+        if action == "no":
+            asyncio.create_task(
+                repo.log_action(src_chat_id, staff.id, target_id, "reportspam_deny", f"Report {report_id}")
+            )
+            await query.edit_message_text(
+                f"❌ <b>Spam Report DENIED</b>\n"
+                f"• <b>Report ID:</b> <code>{escape(report_id)}</code>\n"
+                f"• <b>By:</b> {staff_name} (<code>{staff.id}</code>)\n"
+                f"• <b>Message:</b> <blockquote>{preview}</blockquote>\n"
+                "<i>Global keyword list aur trust score untouched rahe.</i>",
+                parse_mode="HTML",
+            )
+            return
+
+        # Approve / Approve + Penalty
+        kw_added = core.save_new_spam_phrase(phrase) if phrase else False
+        words = core.extract_words(str(resolved.get("text") or "")[:500])
+        if words:
+            core.LEARNED_SPAM_SETS.append(words)
+            asyncio.create_task(repo.save_learned_pattern(words))
+
+        kw_line = (
+            f"<code>{escape(phrase)}</code> (added globally ✅)"
+            if kw_added
+            else (f"<code>{escape(phrase)}</code> (already present)" if phrase else "<i>None</i>")
+        )
+
+        penalty_line = ""
+        if action == "pen":
+            if target_id and not is_channel and target_id not in PROTECTED_IDS:
+                old_g = core.get_global_score(int(target_id))
+                new_g = await core.set_global_score(
+                    int(target_id), old_g - 3, pause_for_secs=core.PENALTY_RECOVERY_PAUSE_SECS
+                )
+                penalty_line = (
+                    f"\n• <b>Global Penalty:</b> <code>{old_g}</code> → <code>{new_g}</code> "
+                    f"({core.get_trust_badge(new_g)}, 24h recovery pause)"
+                )
+            else:
+                penalty_line = "\n• <b>Global Penalty:</b> Skipped (channel / protected sender)"
+
         asyncio.create_task(
-            send_log(context.bot, chat, admin_user, "watchlist_ignore", target_id, f"{note} (10m alert cooldown)")
+            repo.log_action(
+                src_chat_id,
+                staff.id,
+                target_id if not is_channel else None,
+                "reportspam_approve" if action == "ok" else "reportspam_approve_pen",
+                f"{phrase} (report {report_id})",
+            )
         )
-        reset_line = (
-            f"\n• Trust Score reset: <code>{old_score}</code> → <code>0</code> (Neutral)"
-            if old_score < 0
-            else ""
-        )
+        title = "🚨 <b>Approved + Global Penalty (-3)</b>" if action == "pen" else "✅ <b>Spam Word Approved</b>"
         await query.edit_message_text(
-            f"✅ Ignored by <b>{safe_admin}</b>{reset_line}\n"
-            "Ab clean messages par trust score normally badhega (agle 10 min repeat alert nahi aayega).",
+            f"{title}\n"
+            f"• <b>Report ID:</b> <code>{escape(report_id)}</code>\n"
+            f"• <b>Keyword:</b> {kw_line}{penalty_line}\n"
+            f"• <b>By:</b> {staff_name} (<code>{staff.id}</code>)\n"
+            f"• <b>Message:</b> <blockquote>{preview}</blockquote>",
             parse_mode="HTML",
         )
+    except TelegramError:
+        pass
 
 
 async def spam_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -256,7 +386,7 @@ async def spam_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     sample_text = text[:500]
-    lower_text = sample_text.lower()
+    kw_text = text[:2000]
     clean_text = core.normalize_text(sample_text)
     dup_text = core.normalize_dup_text(sample_text)
     wl = core.WHITELIST.get(chat.id)
@@ -282,11 +412,8 @@ async def spam_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if core.is_emoji_bomb(sample_text):
         await _penalize(1, "emoji bomb spam")
 
-    # 5. Scam Keywords
-    if core.KW_PATTERN and (
-        core.KW_PATTERN.search(clean_text)
-        or (lower_text != clean_text and core.KW_PATTERN.search(lower_text))
-    ):
+    # 5. Scam Keywords (up to 2000 chars)
+    if core.match_spam_keyword(kw_text):
         words = core.extract_words(clean_text)
         if words:
             core.LEARNED_SPAM_SETS.append(words)
@@ -300,11 +427,13 @@ async def spam_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if is_channel_sender:
         return
 
-    if core.USER_TRUST[key] <= core.WATCHLIST_THRESHOLD:
-        if now < core.WATCHLIST_COOLDOWN.get(key, 0):
-            core.increment_trust(chat.id, user.id, 1)
-            return
-        await core.notify_admins_watchlist(context.bot, chat, user, "Watchlist user sent a message")
+    # Effective score check (override active ho to local ignore/score obey hoga)
+    eff_score, is_ovr, _ = core.get_effective_trust(chat.id, user.id, now)
+    if eff_score <= core.WATCHLIST_THRESHOLD:
+        if now >= core.WATCHLIST_COOLDOWN.get(key, 0):
+            await core.notify_admins_watchlist(context.bot, chat, user, "Watchlist user sent a message")
         return
 
-    core.increment_trust(chat.id, user.id, 1)
+    # Global slow recovery (sirf jab temp override active na ho; 6h mein max +1, spam ke baad 24h pause)
+    if not is_ovr:
+        await core.maybe_recover_global_trust(user.id, now)
