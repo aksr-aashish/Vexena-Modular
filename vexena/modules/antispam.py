@@ -1,4 +1,5 @@
 import asyncio
+import re
 import time
 from html import escape
 from telegram import Update
@@ -11,9 +12,15 @@ from telegram.ext import (
     ContextTypes,
     filters,
 )
-from vexena.utils.helpers import is_group_admin
+from vexena.utils.helpers import (
+    is_group_admin,
+    ANON_ADMIN_ID,
+    CHANNEL_BOT_ID,
+    TELEGRAM_SERVICE_ID,
+)
 from vexena.db import repo
 from vexena.modules.logs import send_log
+from vexena.modules.users import resolve_target, send_target_error, display_target
 from vexena.antispam import core, watchers
 from vexena.antispam.core import (
     load_db_cache,
@@ -24,6 +31,8 @@ from vexena.antispam.core import (
     RAID_LOCK_UNTIL,
     RAID_COOLDOWN_UNTIL,
 )
+
+PROTECTED_IDS = {ANON_ADMIN_ID, CHANNEL_BOT_ID, TELEGRAM_SERVICE_ID}
 
 
 async def antispam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -49,7 +58,7 @@ async def antispam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"• <b>Learned Patterns:</b> <code>{len(core.LEARNED_SPAM_SETS)}</code>\n"
             f"• <b>Whitelisted Items:</b> <code>{len(core.WHITELIST[chat.id])}</code>\n"
             "Commands: <code>/antispam on</code> | <code>off</code> | <code>reload</code> | "
-            "<code>unlock</code> | <code>/allow &lt;word&gt;</code> | <code>/reportspam</code>",
+            "<code>unlock</code> | <code>/allow &lt;domain&gt;</code> | <code>/reportspam</code>",
             parse_mode="HTML",
         )
         return
@@ -138,19 +147,30 @@ async def reportspam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         asyncio.create_task(repo.save_learned_pattern(words))
 
     clean = core.normalize_text(text[:500])
-    phrase = clean[:60].strip() if len(clean) <= 60 else " ".join(sorted(words)[:4])
-    saved = core.save_new_spam_phrase(phrase)
+    if clean:
+        phrase = clean[:60].strip() if len(clean) <= 60 else " ".join(sorted(words)[:4])
+    else:
+        phrase = re.sub(r"\s+", " ", text[:60].lower()).strip()
+
+    saved = core.save_new_spam_phrase(phrase) if phrase else False
 
     target_user = target_msg.from_user
     log_target = None
-    if target_user and not target_user.is_bot and target_user.id != core.ANON_ADMIN_ID and not target_msg.sender_chat:
+    if (
+        target_user
+        and not target_user.is_bot
+        and target_user.id not in PROTECTED_IDS
+        and not target_msg.sender_chat
+    ):
         key = (chat.id, target_user.id)
         core.USER_TRUST[key] -= 5
         asyncio.create_task(repo.save_user_trust(chat.id, target_user.id, core.USER_TRUST[key]))
         log_target = target_user
 
-    admin_id = admin.id if admin else 0
-    asyncio.create_task(repo.log_action(chat.id, admin_id, log_target.id if log_target else None, "reportspam", phrase))
+    admin_id = admin.id if admin and admin.id != ANON_ADMIN_ID else 0
+    asyncio.create_task(
+        repo.log_action(chat.id, admin_id, log_target.id if log_target else None, "reportspam", phrase)
+    )
     asyncio.create_task(send_log(context.bot, chat, admin, "reportspam", log_target, f"Learned: {phrase}"))
 
     try:
@@ -158,7 +178,7 @@ async def reportspam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except TelegramError:
         pass
 
-    status = "aur MongoDB + <code>spam_words.txt</code> mein save kar liya!" if saved else "(pattern MongoDB mein update ho gaya!)"
+    status = "aur MongoDB + <code>spam_words.txt</code> mein save kar liya!" if saved else "(pattern already known / updated!)"
     await msg.reply_text(f"🧠 <b>Learned New Spam!</b> Message delete kar diya {status}", parse_mode="HTML")
 
 
@@ -169,22 +189,26 @@ async def trust_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await msg.reply_text("Yeh command sirf <b>Groups</b> mein kaam karta hai.", parse_mode="HTML")
         return
 
-    if msg.reply_to_message:
-        if msg.reply_to_message.sender_chat:
+    has_text_mention = bool(msg.entities and any(e.type == "text_mention" and e.user for e in msg.entities))
+    if msg.reply_to_message or context.args or has_text_mention:
+        target_id, _, label, _, _ = await resolve_target(update, context)
+        if await send_target_error(msg, target_id, label, "Format: <code>/trust</code>, reply, <code>@username</code>, ya ID"):
+            return
+        if target_id in PROTECTED_IDS or target_id == chat.id:
             await msg.reply_text("⚠️ Channel ya Anonymous Admin ka trust score nahi hota.")
             return
-        target = msg.reply_to_message.from_user
+        who = display_target(target_id, label)
     else:
-        target = update.effective_user
+        user = update.effective_user
+        if not user or user.id in PROTECTED_IDS:
+            await msg.reply_text("Format: reply karke <code>/trust</code> ya <code>/trust @username</code>", parse_mode="HTML")
+            return
+        target_id = user.id
+        who = f"<b>{escape(user.first_name or 'User')}</b>"
 
-    if not target:
-        return
-    score = core.USER_TRUST[(chat.id, target.id)]
+    score = core.USER_TRUST[(chat.id, target_id)]
     badge = "🟢 Trusted" if score >= 20 else ("🟡 Neutral" if score >= 0 else "🔴 Watchlist")
-    await msg.reply_text(
-        f"<b>{escape(target.first_name or 'User')} ka Trust Score:</b> <code>{score}</code> ({badge})",
-        parse_mode="HTML",
-    )
+    await msg.reply_text(f"{who} ka Trust Score: <code>{score}</code> ({badge})", parse_mode="HTML")
 
 
 def register_handlers(app: Application):
@@ -199,6 +223,9 @@ def register_handlers(app: Application):
         group=2,
     )
     app.add_handler(
-        MessageHandler(filters.ChatType.GROUPS & (filters.ALL & ~filters.COMMAND), watchers.spam_watcher),
-        group=2,
+        MessageHandler(
+            filters.ChatType.GROUPS & ~filters.COMMAND & ~filters.StatusUpdate.ALL,
+            watchers.spam_watcher,
+        ),
+        group=3,
     )
