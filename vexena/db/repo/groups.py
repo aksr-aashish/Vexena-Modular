@@ -1,5 +1,7 @@
 from vexena.db import postgres as pg_mod
 
+_approved_col_ready = False
+
 
 async def ensure_welcome_columns():
     if not pg_mod.pg_pool:
@@ -40,6 +42,20 @@ async def ensure_logs_blacklist_columns():
             ADD COLUMN IF NOT EXISTS blacklist TEXT[] DEFAULT '{}'
             """
         )
+
+
+async def ensure_approved_column():
+    global _approved_col_ready
+    if _approved_col_ready or not pg_mod.pg_pool:
+        return
+    async with pg_mod.pg_pool.acquire() as conn:
+        await conn.execute(
+            """
+            ALTER TABLE groups
+            ADD COLUMN IF NOT EXISTS approved_users BIGINT[] DEFAULT '{}'
+            """
+        )
+    _approved_col_ready = True
 
 
 async def fetch_all_groups():
@@ -184,6 +200,31 @@ async def save_blacklist(chat_id: int, words: list[str]):
             """,
             chat_id,
             words,
+        )
+
+
+async def fetch_all_approved():
+    if not pg_mod.pg_pool:
+        return []
+    await ensure_approved_column()
+    async with pg_mod.pg_pool.acquire() as conn:
+        return await conn.fetch("SELECT chat_id, approved_users FROM groups")
+
+
+async def save_approved_users(chat_id: int, user_ids: list[int]):
+    if not pg_mod.pg_pool:
+        return
+    await ensure_approved_column()
+    async with pg_mod.pg_pool.acquire() as conn:
+        await conn.execute(
+            """
+            INSERT INTO groups (chat_id, approved_users)
+            VALUES ($1, $2)
+            ON CONFLICT (chat_id) DO UPDATE
+            SET approved_users = EXCLUDED.approved_users
+            """,
+            chat_id,
+            user_ids,
         )
 
 
