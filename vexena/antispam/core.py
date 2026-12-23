@@ -13,6 +13,7 @@ from vexena.modules.logs import send_log
 from vexena.utils.helpers import ANON_ADMIN_ID, CHANNEL_BOT_ID, TELEGRAM_SERVICE_ID
 
 SYSTEM_ACTOR = "AntiSpam System"
+_URL_TRAIL = ".,;:!?)]'\""
 
 # In-memory Write-Through Cache (PostgreSQL + MongoDB se synced)
 ANTISPAM_ENABLED: dict[int, bool] = {}
@@ -135,9 +136,12 @@ def _extract_urls_from_entities(text: str | None, entities) -> list[str]:
 def _is_url_whitelisted(raw_url: str, wl: set[str]) -> bool:
     if not wl:
         return False
-    cleaned = raw_url.strip().rstrip(".,;:!?)"]'")
-    parsed = urlparse(cleaned if "://" in cleaned else f"http://{cleaned}")
-    host = (parsed.hostname or "").lower().removeprefix("www.")
+    cleaned = raw_url.strip().rstrip(_URL_TRAIL)
+    try:
+        parsed = urlparse(cleaned if "://" in cleaned else f"http://{cleaned}")
+        host = (parsed.hostname or "").lower().removeprefix("www.")
+    except ValueError:
+        return False
     if not host:
         return False
     full = f"{host}{parsed.path}".lower().rstrip("/")
@@ -166,7 +170,7 @@ def has_unwhitelisted_link(msg, clean_text: str, wl: set[str] | None) -> bool:
     urls = (
         _extract_urls_from_entities(msg.text, msg.entities)
         + _extract_urls_from_entities(msg.caption, msg.caption_entities)
-        + [m.rstrip(".,;:!?)"]'") for m in LINK_PATTERN.findall(clean_text)]
+        + [m.rstrip(_URL_TRAIL) for m in LINK_PATTERN.findall(clean_text)]
     )
     unique_urls = list(dict.fromkeys(u for u in urls if u))
 
