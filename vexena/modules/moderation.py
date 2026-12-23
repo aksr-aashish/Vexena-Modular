@@ -10,6 +10,7 @@ from vexena.modules.logs import send_log
 
 WARN_LIMIT = 3
 WARN_MUTE_MINUTES = 60
+MAX_MUTE_MINUTES = 525600  # 1 year (OverflowError se bachne ke liye)
 
 
 def _get_target_user(update: Update):
@@ -48,6 +49,32 @@ async def _is_group_admin(update: Update) -> bool:
     return True
 
 
+async def _can_target(update: Update, context: ContextTypes.DEFAULT_TYPE, target) -> bool:
+    """Check karta hai ki target khud bot, command chalane wala, channel/anon admin, ya koi admin na ho."""
+    reply_msg = update.message.reply_to_message if update.message else None
+    if reply_msg and reply_msg.sender_chat:
+        await update.message.reply_text("⚠️ Channel ya Anonymous Admin par action nahi liya ja sakta.")
+        return False
+
+    if target.id == context.bot.id:
+        await update.message.reply_text("😄 Main khud par action nahi le sakta!")
+        return False
+
+    if update.effective_user and target.id == update.effective_user.id:
+        await update.message.reply_text("Khud ko warn, mute ya ban nahi kar sakte!")
+        return False
+
+    try:
+        member = await update.effective_chat.get_member(target.id)
+        if member.status in ("administrator", "creator"):
+            await update.message.reply_text("⚠️ Kisi Group Admin ya Owner par action nahi liya ja sakta.")
+            return False
+    except TelegramError:
+        pass
+
+    return True
+
+
 async def _auto_delete(msg, delay: float = 3.0):
     await asyncio.sleep(delay)
     try:
@@ -68,16 +95,19 @@ async def warn_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode="HTML",
         )
         return
+    if not await _can_target(update, context, target):
+        return
 
     chat = update.effective_chat
     admin = update.effective_user
+    admin_id = admin.id if admin else 0
     reason = " ".join(context.args) if context.args else "Rule break"
     safe_name = escape(target.first_name or "User")
     safe_reason = escape(reason)
 
     count = await repo.add_warn(chat.id, target.id, 1)
     asyncio.create_task(
-        repo.log_action(chat.id, admin.id, target.id, "warn", f"{reason} ({count}/{WARN_LIMIT})")
+        repo.log_action(chat.id, admin_id, target.id, "warn", f"{reason} ({count}/{WARN_LIMIT})")
     )
     asyncio.create_task(
         send_log(context.bot, chat, admin, "warn", target, f"{reason} ({count}/{WARN_LIMIT})")
@@ -92,7 +122,7 @@ async def warn_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 until_date=timedelta(minutes=WARN_MUTE_MINUTES),
             )
             auto_reason = f"Max warns ({WARN_LIMIT}/{WARN_LIMIT}) - {WARN_MUTE_MINUTES}m"
-            asyncio.create_task(repo.log_action(chat.id, admin.id, target.id, "auto_mute", auto_reason))
+            asyncio.create_task(repo.log_action(chat.id, admin_id, target.id, "auto_mute", auto_reason))
             asyncio.create_task(send_log(context.bot, chat, admin, "auto_mute", target, auto_reason))
 
             keyboard = InlineKeyboardMarkup([[
@@ -136,9 +166,17 @@ async def warn_action_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         return
 
     parts = query.data.split("_")
+    if len(parts) != 3 or not parts[2].isdigit():
+        await query.answer("Invalid action.", show_alert=True)
+        return
+
     action = parts[1]
     target_id = int(parts[2])
     safe_admin = escape(admin_user.first_name or "Admin")
+
+    if target_id == context.bot.id or target_id == admin_user.id:
+        await query.answer("Is user par action nahi le sakte.", show_alert=True)
+        return
 
     await query.answer()
 
@@ -168,7 +206,13 @@ async def warn_action_callback(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 async def warns_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.effective_chat or update.effective_chat.type == "private":
+        await update.message.reply_text("Yeh command sirf <b>Groups</b> mein kaam karta hai.", parse_mode="HTML")
+        return
+
     target = _get_target_user(update) or update.effective_user
+    if not target:
+        return
     count = await repo.get_warns(update.effective_chat.id, target.id)
     await update.message.reply_text(
         f"<b>{escape(target.first_name or 'User')}</b> ke warnings: <code>{count}/{WARN_LIMIT}</code>",
@@ -189,8 +233,9 @@ async def resetwarns_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     chat = update.effective_chat
     admin = update.effective_user
+    admin_id = admin.id if admin else 0
     await repo.reset_warns(chat.id, target.id)
-    asyncio.create_task(repo.log_action(chat.id, admin.id, target.id, "resetwarns", "Cleared by admin"))
+    asyncio.create_task(repo.log_action(chat.id, admin_id, target.id, "resetwarns", "Cleared by admin"))
     asyncio.create_task(send_log(context.bot, chat, admin, "resetwarns", target, "Cleared by admin"))
     await update.message.reply_text(
         f"✅ <b>{escape(target.first_name or 'User')}</b> ke saare warnings clear kar diye gaye.",
@@ -210,14 +255,17 @@ async def ban_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode="HTML",
         )
         return
+    if not await _can_target(update, context, target):
+        return
 
     chat = update.effective_chat
     admin = update.effective_user
+    admin_id = admin.id if admin else 0
     reason = " ".join(context.args) if context.args else "No reason"
 
     try:
         await chat.ban_member(target.id)
-        asyncio.create_task(repo.log_action(chat.id, admin.id, target.id, "ban", reason))
+        asyncio.create_task(repo.log_action(chat.id, admin_id, target.id, "ban", reason))
         asyncio.create_task(send_log(context.bot, chat, admin, "ban", target, reason))
         await update.message.reply_text(
             f"🚫 <b>{escape(target.first_name or 'User')}</b> ko ban kar diya gaya.\n"
@@ -238,12 +286,16 @@ async def unban_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode="HTML",
         )
         return
+    if target.id == context.bot.id:
+        await update.message.reply_text("Main pehle se yahan hoon, banned nahi hoon!")
+        return
 
     chat = update.effective_chat
     admin = update.effective_user
+    admin_id = admin.id if admin else 0
     try:
         await chat.unban_member(target.id, only_if_banned=True)
-        asyncio.create_task(repo.log_action(chat.id, admin.id, target.id, "unban", "Unbanned by admin"))
+        asyncio.create_task(repo.log_action(chat.id, admin_id, target.id, "unban", "Unbanned by admin"))
         asyncio.create_task(send_log(context.bot, chat, admin, "unban", target, "Unbanned by admin"))
         await update.message.reply_text(
             f"✅ <b>{escape(target.first_name or 'User')}</b> ko unban kar diya gaya.",
@@ -260,194 +312,3 @@ async def kick_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not target:
         await update.message.reply_text(
             "Kisi ke message par reply karke <code>/kick [reason]</code> likho.",
-            parse_mode="HTML",
-        )
-        return
-
-    chat = update.effective_chat
-    admin = update.effective_user
-    reason = " ".join(context.args) if context.args else "No reason"
-
-    try:
-        await chat.ban_member(target.id)
-        await chat.unban_member(target.id)
-        asyncio.create_task(repo.log_action(chat.id, admin.id, target.id, "kick", reason))
-        asyncio.create_task(send_log(context.bot, chat, admin, "kick", target, reason))
-        await update.message.reply_text(
-            f"👢 <b>{escape(target.first_name or 'User')}</b> ko group se kick kar diya gaya.\n"
-            f"• <b>Reason:</b> {escape(reason)}",
-            parse_mode="HTML",
-        )
-    except TelegramError as e:
-        await update.message.reply_text(f"Kick nahi ho paya: {escape(e.message)}", parse_mode="HTML")
-
-
-async def mute_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not await _is_group_admin(update):
-        return
-    target = _get_target_user(update)
-    if not target:
-        await update.message.reply_text(
-            "Kisi ke message par reply karke <code>/mute [minutes]</code> likho.",
-            parse_mode="HTML",
-        )
-        return
-
-    minutes = 30
-    if context.args and context.args[0].isdigit():
-        minutes = max(1, int(context.args[0]))
-
-    chat = update.effective_chat
-    admin = update.effective_user
-    try:
-        await chat.restrict_member(
-            target.id,
-            ChatPermissions(can_send_messages=False),
-            until_date=timedelta(minutes=minutes),
-        )
-        asyncio.create_task(repo.log_action(chat.id, admin.id, target.id, "mute", f"{minutes}m"))
-        asyncio.create_task(send_log(context.bot, chat, admin, "mute", target, f"{minutes}m"))
-        await update.message.reply_text(
-            f"🔇 <b>{escape(target.first_name or 'User')}</b> ko <code>{minutes}</code> minute ke liye mute kar diya gaya.",
-            parse_mode="HTML",
-        )
-    except TelegramError as e:
-        await update.message.reply_text(f"Mute nahi ho paya: {escape(e.message)}", parse_mode="HTML")
-
-
-async def unmute_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not await _is_group_admin(update):
-        return
-    target = _get_target_user(update)
-    if not target:
-        await update.message.reply_text(
-            "Kisi ke message par reply karke <code>/unmute</code> likho.",
-            parse_mode="HTML",
-        )
-        return
-
-    chat = update.effective_chat
-    admin = update.effective_user
-    try:
-        await chat.restrict_member(target.id, _full_permissions())
-        asyncio.create_task(repo.log_action(chat.id, admin.id, target.id, "unmute", "Unmuted by admin"))
-        asyncio.create_task(send_log(context.bot, chat, admin, "unmute", target, "Unmuted by admin"))
-        await update.message.reply_text(
-            f"🔊 <b>{escape(target.first_name or 'User')}</b> ko unmute kar diya gaya.",
-            parse_mode="HTML",
-        )
-    except TelegramError as e:
-        await update.message.reply_text(f"Unmute nahi ho paya: {escape(e.message)}", parse_mode="HTML")
-
-
-# ---------------- DELETE / PURGE / PIN ----------------
-
-async def del_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not await _is_group_admin(update):
-        return
-    msg = update.message
-    if not msg.reply_to_message:
-        await msg.reply_text(
-            "Jis message ko delete karna hai us par reply karke <code>/del</code> likho.",
-            parse_mode="HTML",
-        )
-        return
-
-    try:
-        await msg.reply_to_message.delete()
-    except TelegramError as e:
-        await msg.reply_text(f"Delete nahi ho paya: {escape(e.message)}", parse_mode="HTML")
-        return
-
-    try:
-        await msg.delete()
-    except TelegramError:
-        pass
-
-
-async def purge_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not await _is_group_admin(update):
-        return
-    msg = update.message
-    chat = update.effective_chat
-
-    if not msg.reply_to_message:
-        await msg.reply_text(
-            "Jahan se messages delete karne hain, us par reply karke <code>/purge</code> likho.",
-            parse_mode="HTML",
-        )
-        return
-
-    start_id = msg.reply_to_message.message_id
-    end_id = msg.message_id
-    msg_ids = list(range(start_id, end_id + 1))
-
-    deleted = 0
-    for i in range(0, len(msg_ids), 100):
-        chunk = msg_ids[i : i + 100]
-        try:
-            await chat.delete_messages(chunk)
-            deleted += len(chunk)
-        except Exception:
-            for mid in chunk:
-                try:
-                    await chat.delete_message(mid)
-                    deleted += 1
-                except TelegramError:
-                    pass
-
-    done_msg = await chat.send_message(
-        f"🧹 Purge complete! (<code>{deleted}</code> messages delete hue)",
-        parse_mode="HTML",
-    )
-    asyncio.create_task(_auto_delete(done_msg, 3.0))
-
-
-async def pin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not await _is_group_admin(update):
-        return
-    msg = update.message
-    if not msg.reply_to_message:
-        await msg.reply_text(
-            "Jis message ko pin karna hai us par reply karke <code>/pin</code> likho.",
-            parse_mode="HTML",
-        )
-        return
-
-    silent = bool(context.args and context.args[0].lower() in ("silent", "quiet"))
-    try:
-        await msg.reply_to_message.pin(disable_notification=silent)
-        await msg.reply_text("📌 Message pin kar diya gaya.")
-    except TelegramError as e:
-        await msg.reply_text(f"Pin nahi ho paya: {escape(e.message)}", parse_mode="HTML")
-
-
-async def unpin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not await _is_group_admin(update):
-        return
-    msg = update.message
-    chat = update.effective_chat
-    try:
-        if msg.reply_to_message:
-            await chat.unpin_message(message_id=msg.reply_to_message.message_id)
-        else:
-            await chat.unpin_message()
-        await msg.reply_text("Message unpin kar diya gaya.")
-    except TelegramError as e:
-        await msg.reply_text(f"Unpin nahi ho paya: {escape(e.message)}", parse_mode="HTML")
-
-
-def register_handlers(app: Application):
-    app.add_handler(CommandHandler("warn", warn_cmd))
-    app.add_handler(CommandHandler("warns", warns_cmd))
-    app.add_handler(CommandHandler("resetwarns", resetwarns_cmd))
-    app.add_handler(CommandHandler("ban", ban_cmd))
-    app.add_handler(CommandHandler("unban", unban_cmd))
-    app.add_handler(CommandHandler("kick", kick_cmd))
-    app.add_handler(CommandHandler("mute", mute_cmd))
-    app.add_handler(CommandHandler("unmute", unmute_cmd))
-    app.add_handler(CommandHandler("del", del_cmd))
-    app.add_handler(CommandHandler("purge", purge_cmd))
-    app.add_handler(CommandHandler("pin", pin_cmd))
-    app.add_handler(CommandHandler("unpin", unpin_cmd))
-    app.add_handler(CallbackQueryHandler(warn_action_callback, pattern="^warnact_"))
