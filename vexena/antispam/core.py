@@ -1,5 +1,5 @@
 import time
-from collections import defaultdict, deque
+from collections import OrderedDict, defaultdict, deque
 from vexena.db import repo
 from vexena.antispam.filters import (
     STOPWORDS,
@@ -82,7 +82,7 @@ RAID_PROMPT_OPEN: dict[int, bool] = {}
 
 REPORT_USER_COOLDOWN: dict[int, float] = {}
 REPORT_COOLDOWN_SECS = 60
-MATCHED_REPORT_SEEN: deque[tuple[int, int]] = deque(maxlen=2000)
+MATCHED_REPORT_SEEN: OrderedDict[tuple[int, int], float] = OrderedDict()
 
 
 def is_enabled(chat_id: int) -> bool:
