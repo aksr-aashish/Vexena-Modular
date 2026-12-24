@@ -16,7 +16,8 @@ from vexena.modules.locks import load_rules_locks_cache
 from vexena.modules.logs import load_logs_cache
 from vexena.modules.blacklist import load_blacklist_cache
 from vexena.modules.approved import load_approved_cache
-from vexena.modules.basic import load_pending_reminders
+from vexena.modules.basic import load_pending_reminders, cancel_pending_reminders
+from vexena.modules.owner_ai import load_ai_cache
 import vexena.modules
 
 logging.basicConfig(
@@ -34,6 +35,7 @@ async def post_init(app: Application):
     """Bot start hote hi databases connect karta hai aur saara RAM cache + reminders load karta hai."""
     await init_databases()
     await load_db_cache()
+    await load_ai_cache()
     await load_afk_cache()
     await load_welcome_cache()
     await load_notes_filters_cache()
@@ -46,6 +48,7 @@ async def post_init(app: Application):
 
 
 async def post_shutdown(app: Application):
+    cancel_pending_reminders()
     try:
         from vexena.modules.owner_ai import shutdown_ai_worker
         await shutdown_ai_worker()
