@@ -22,6 +22,20 @@ from vexena.modules.help_menu import (
 
 BOT_START_TIME = time.time()
 MAX_REMIND_MINUTES = 10080  # 7 days
+_REMINDER_TASKS: set[asyncio.Task] = set()
+
+
+def _schedule_reminder(coro) -> asyncio.Task:
+    task = asyncio.create_task(coro)
+    _REMINDER_TASKS.add(task)
+    task.add_done_callback(_REMINDER_TASKS.discard)
+    return task
+
+
+def cancel_pending_reminders() -> None:
+    for task in list(_REMINDER_TASKS):
+        if not task.done():
+            task.cancel()
 
 
 def get_bot_ram() -> str:
@@ -99,7 +113,7 @@ async def load_pending_reminders(app: Application):
         for row in rows:
             delay = row["remind_at"] - now
             overdue = delay < -60
-            asyncio.create_task(
+            _schedule_reminder(
                 _deliver_reminder(
                     app.bot,
                     row["id"],
@@ -204,7 +218,7 @@ async def remind_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"⏰ Reminder set! <code>{escape(label)}</code> baad yaad dila dunga{sync_note}.",
         parse_mode="HTML",
     )
-    asyncio.create_task(
+    _schedule_reminder(
         _deliver_reminder(context.bot, rem_id, chat.id, msg.message_id, user_name, note, mins * 60)
     )
 
