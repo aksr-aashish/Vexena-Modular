@@ -43,7 +43,8 @@ async def connect_postgres():
             ADD COLUMN IF NOT EXISTS locks TEXT[] DEFAULT '{}',
             ADD COLUMN IF NOT EXISTS log_channel_id BIGINT,
             ADD COLUMN IF NOT EXISTS blacklist TEXT[] DEFAULT '{}',
-            ADD COLUMN IF NOT EXISTS approved_users BIGINT[] DEFAULT '{}';
+            ADD COLUMN IF NOT EXISTS approved_users BIGINT[] DEFAULT '{}',
+            ADD COLUMN IF NOT EXISTS ai_enabled BOOLEAN DEFAULT FALSE;
         """)
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS warns (
