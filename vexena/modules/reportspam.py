@@ -1,4 +1,3 @@
-import asyncio
 import time
 import uuid
 from html import escape
@@ -93,7 +92,9 @@ async def reportspam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if pair in core.MATCHED_REPORT_SEEN:
             await msg.reply_text("ℹ️ Yeh spam message pehle hi handle ho raha hai.")
             return
-        core.MATCHED_REPORT_SEEN.append(pair)
+        core.MATCHED_REPORT_SEEN[pair] = now
+        while len(core.MATCHED_REPORT_SEEN) > 2000:
+            core.MATCHED_REPORT_SEEN.popitem(last=False)
         if reporter_id:
             core.REPORT_USER_COOLDOWN[reporter_id] = now
 
@@ -102,24 +103,20 @@ async def reportspam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except TelegramError:
             pass
 
-        asyncio.create_task(
-            repo.log_action(
-                chat.id,
-                reporter_id,
-                target_user.id if target_user else None,
-                "reportspam_match",
-                f"Matched: {matched_kw[:60]}",
-            )
+        await repo.log_action(
+            chat.id,
+            reporter_id,
+            target_user.id if target_user else None,
+            "reportspam_match",
+            f"Matched: {matched_kw[:60]}",
         )
-        asyncio.create_task(
-            send_log(
-                context.bot,
-                chat,
-                reporter if not reporter_is_anon else None,
-                "reportspam_match",
-                target_user,
-                f"Deleted matched keyword: {matched_kw[:60]}",
-            )
+        await send_log(
+            context.bot,
+            chat,
+            reporter if not reporter_is_anon else None,
+            "reportspam_match",
+            target_user,
+            f"Deleted matched keyword: {matched_kw[:60]}",
         )
         if is_channel_sender:
             ch_title = target_msg.sender_chat.title or str(target_msg.sender_chat.id)
@@ -193,20 +190,16 @@ async def reportspam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ai_source = "Gemini AI" if ai["source"] == "gemini" else "Local Fallback"
 
     try:
-        from vexena.db import mongo as mongo_mod
-        if mongo_mod.mongo_db is not None:
-            await mongo_mod.mongo_db.pending_spam_reports.update_one(
-                {"report_id": report_id},
-                {
-                    "$set": {
-                        "suggested_phrase": phrase,
-                        "ai_verdict": ai["verdict"],
-                        "ai_confidence": ai["confidence"],
-                        "ai_reason": ai["reason"],
-                        "ai_source": ai["source"],
-                    }
-                },
-            )
+        await repo.update_spam_report_review(
+            report_id,
+            {
+                "suggested_phrase": phrase,
+                "ai_verdict": ai["verdict"],
+                "ai_confidence": ai["confidence"],
+                "ai_reason": ai["reason"],
+                "ai_source": ai["source"],
+            },
+        )
     except Exception:
         pass
 
