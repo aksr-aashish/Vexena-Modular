@@ -1,4 +1,6 @@
 import asyncio
+import importlib
+import logging
 import re
 import time
 from collections import deque
@@ -6,14 +8,14 @@ from html import escape
 from telegram import Update
 from telegram.ext import (
     Application,
-    CallbackQueryHandler,
+    ApplicationHandlerStop,
     CommandHandler,
     ContextTypes,
     MessageHandler,
     filters,
 )
 from vexena.antispam import ai_review
-from vexena.modules import admin_tools, antispam, bans, basic, locks, notes, trust, warns
+from vexena.db import repo
 from vexena.utils.helpers import (
     get_gemini_api_key,
     get_gemini_model,
@@ -22,53 +24,95 @@ from vexena.utils.helpers import (
     is_bot_staff,
 )
 
+logger = logging.getLogger(__name__)
+
 MENTION_RE = re.compile(r"\bvex+[ea]+n+a+\b", re.IGNORECASE)
+
+# Per-group AI lock cache (default False = OFF; 0 API calls until /ai on)
+AI_ENABLED_CACHE: dict[int, bool] = {}
 
 BATCH_WINDOW_SECS = 2.0
 MAX_BATCH_SIZE = 8
 _BATCH_QUEUE: deque[dict] = deque()
 _BATCH_WORKER_TASK: asyncio.Task | None = None
 
-# Natural Hinglish intent -> real command handler (keeps real checks intact)
-COMMAND_MAP = {
-    "stats": basic.stats_cmd,
-    "admins": basic.admins_cmd,
-    "id": basic.id_cmd,
-    "info": basic.info_cmd,
-    "antispam": antispam.antispam_cmd,
-    "allow": antispam.allow_cmd,
-    "spamwords": antispam.spamwords_cmd,
-    "rmspamword": antispam.rmspamword_cmd,
-    "trust": trust.trust_cmd,
-    "settrust": trust.settrust_cmd,
-    "resettrust": trust.resettrust_cmd,
-    "setglobaltrust": trust.setglobaltrust_cmd,
-    "resetglobaltrust": trust.resetglobaltrust_cmd,
-    "warn": warns.warn_cmd,
-    "warns": warns.warns_cmd,
-    "resetwarns": warns.resetwarns_cmd,
-    "mute": bans.mute_cmd,
-    "unmute": bans.unmute_cmd,
-    "ban": bans.ban_cmd,
-    "unban": bans.unban_cmd,
-    "kick": bans.kick_cmd,
-    "promote": admin_tools.promote_cmd,
-    "demote": admin_tools.demote_cmd,
-    "locks": locks.locks_cmd,
-    "lock": locks.lock_cmd,
-    "unlock": locks.unlock_cmd,
-    "notes": notes.notes_cmd,
-    "filters": notes.filters_cmd,
+COMMAND_SPECS: dict[str, tuple[str, str]] = {
+    "stats": ("basic", "stats_cmd"),
+    "admins": ("basic", "admins_cmd"),
+    "id": ("basic", "id_cmd"),
+    "info": ("basic", "info_cmd"),
+    "antispam": ("antispam", "antispam_cmd"),
+    "allow": ("antispam", "allow_cmd"),
+    "spamwords": ("antispam", "spamwords_cmd"),
+    "rmspamword": ("antispam", "rmspamword_cmd"),
+    "trust": ("trust", "trust_cmd"),
+    "settrust": ("trust", "settrust_cmd"),
+    "resettrust": ("trust", "resettrust_cmd"),
+    "setglobaltrust": ("trust", "setglobaltrust_cmd"),
+    "resetglobaltrust": ("trust", "resetglobaltrust_cmd"),
+    "warn": ("warns", "warn_cmd"),
+    "warns": ("warns", "warns_cmd"),
+    "resetwarns": ("warns", "resetwarns_cmd"),
+    "mute": ("bans", "mute_cmd"),
+    "unmute": ("bans", "unmute_cmd"),
+    "ban": ("bans", "ban_cmd"),
+    "unban": ("bans", "unban_cmd"),
+    "kick": ("bans", "kick_cmd"),
+    "promote": ("admin_tools", "promote_cmd"),
+    "demote": ("admin_tools", "demote_cmd"),
+    "locks": ("locks", "locks_cmd"),
+    "lock": ("locks", "lock_cmd"),
+    "unlock": ("locks", "unlock_cmd"),
+    "notes": ("notes", "notes_cmd"),
+    "filters": ("notes", "filters_cmd"),
 }
 
+_COMMAND_MAP_CACHE: dict[str, object] | None = None
+
 GLOBAL_ONLY_COMMANDS = {"rmspamword", "setglobaltrust", "resetglobaltrust"}
+
+
+def is_ai_enabled(chat_id: int) -> bool:
+    return AI_ENABLED_CACHE.get(chat_id, False)
+
+
+def set_ai_enabled(chat_id: int, enabled: bool) -> None:
+    AI_ENABLED_CACHE[chat_id] = bool(enabled)
+    save_fn = getattr(repo, "save_ai_enabled", None)
+    if callable(save_fn):
+        asyncio.create_task(save_fn(chat_id, bool(enabled)))
+
+
+def get_command_map() -> dict[str, object]:
+    global _COMMAND_MAP_CACHE
+    if _COMMAND_MAP_CACHE is not None:
+        return _COMMAND_MAP_CACHE
+
+    resolved: dict[str, object] = {}
+    for cmd, (mod_name, attr_name) in COMMAND_SPECS.items():
+        try:
+            mod = importlib.import_module(f"vexena.modules.{mod_name}")
+            fn = getattr(mod, attr_name, None)
+            if callable(fn):
+                resolved[cmd] = fn
+            else:
+                logger.warning("owner_ai: missing %s.%s", mod_name, attr_name)
+        except Exception as exc:
+            logger.warning("owner_ai: skip %s (%s)", mod_name, exc)
+
+    _COMMAND_MAP_CACHE = resolved
+    return resolved
 
 
 def _is_mentioned(update: Update, bot_username: str, bot_id: int) -> bool:
     msg = update.effective_message
     if not msg:
         return False
-    if msg.reply_to_message and msg.reply_to_message.from_user and msg.reply_to_message.from_user.id == bot_id:
+    if (
+        msg.reply_to_message
+        and msg.reply_to_message.from_user
+        and msg.reply_to_message.from_user.id == bot_id
+    ):
         return True
     text = msg.text or msg.caption or ""
     if bot_username and f"@{bot_username.lower()}" in text.lower():
@@ -76,14 +120,22 @@ def _is_mentioned(update: Update, bot_username: str, bot_id: int) -> bool:
     return bool(MENTION_RE.search(text))
 
 
-async def _run_real_command(update: Update, context: ContextTypes.DEFAULT_TYPE, cmd_name: str, args: list[str]) -> bool:
-    handler = COMMAND_MAP.get(cmd_name)
-    if not handler:
+async def _run_real_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    cmd_name: str,
+    args: list[str],
+) -> bool:
+    handler = get_command_map().get(cmd_name)
+    if not callable(handler):
         return False
     old_args = context.args
     context.args = args
     try:
-        await handler(update, context)
+        try:
+            await handler(update, context)
+        except ApplicationHandlerStop:
+            pass
         return True
     finally:
         context.args = old_args
@@ -94,14 +146,17 @@ async def _batch_call_gemini(items: list[dict]) -> list[dict]:
     if not api_key:
         return [{"mode": "chat", "reply": "Haan bhai, bolo!"} for _ in items]
 
-    model = get_gemini_model().removeprefix("models/").split(":", 1)[0].strip() or "gemini-2.5-flash"
+    model = (
+        get_gemini_model().removeprefix("models/").split(":", 1)[0].strip()
+        or "gemini-2.5-flash"
+    )
     host = "generativelanguage.googleapis.com"
     lines = []
     for idx, it in enumerate(items, 1):
         role = "staff" if it["is_staff"] else ("admin" if it["is_admin"] else "user")
         lines.append(f"{idx}. [{role}] {it['text'][:240]}")
 
-    allowed = ", ".join(sorted(COMMAND_MAP.keys()))
+    allowed = ", ".join(sorted(COMMAND_SPECS.keys()))
     prompt = (
         "You are Vexena in a Telegram group. For each numbered message, decide if it asks to run a command "
         f"from [{allowed}] or just friendly Hinglish chat.\n"
@@ -116,16 +171,28 @@ async def _batch_call_gemini(items: list[dict]) -> list[dict]:
         url = f"https://{host}/v1beta/models/{model}:generateContent"
         payload = {
             "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 450, "responseMimeType": "application/json"},
+            "generationConfig": {
+                "temperature": 0.2,
+                "maxOutputTokens": 450,
+                "responseMimeType": "application/json",
+            },
         }
 
     try:
         code, body = await ai_review._post_gemini_json(url, api_key, payload)
-        parsed = ai_review._extract_json_block(ai_review._extract_response_text(body)) if code == 200 and body else None
+        parsed = (
+            ai_review._extract_json_block(ai_review._extract_response_text(body))
+            if code == 200 and body
+            else None
+        )
         raw_items = (parsed or {}).get("items") or []
         out = []
         for i in range(len(items)):
-            entry = raw_items[i] if i < len(raw_items) and isinstance(raw_items[i], dict) else {}
+            entry = (
+                raw_items[i]
+                if i < len(raw_items) and isinstance(raw_items[i], dict)
+                else {}
+            )
             out.append({
                 "mode": str(entry.get("mode") or "chat").strip().lower(),
                 "cmd": str(entry.get("cmd") or "").strip().lower().lstrip("/"),
@@ -134,7 +201,10 @@ async def _batch_call_gemini(items: list[dict]) -> list[dict]:
             })
         return out
     except Exception:
-        return [{"mode": "chat", "reply": "Thoda network issue hai, baad mein try karo."} for _ in items]
+        return [
+            {"mode": "chat", "reply": "Thoda network issue hai, baad mein try karo."}
+            for _ in items
+        ]
 
 
 async def _flush_batch_worker():
@@ -147,17 +217,24 @@ async def _flush_batch_worker():
         if not batch:
             return
 
-        decisions = await _batch_call_gemini(batch)
-        for item, dec in zip(batch, decisions):
+        active_batch = [
+            item for item in batch
+            if item["update"].effective_chat and is_ai_enabled(item["update"].effective_chat.id)
+        ]
+        if not active_batch:
+            return
+
+        decisions = await _batch_call_gemini(active_batch)
+        cmd_map = get_command_map()
+        for item, dec in zip(active_batch, decisions):
             update: Update = item["update"]
             context: ContextTypes.DEFAULT_TYPE = item["context"]
             msg = update.effective_message
             if not msg:
                 continue
 
-            if dec["mode"] == "cmd" and dec["cmd"] in COMMAND_MAP:
+            if dec["mode"] == "cmd" and dec["cmd"] in cmd_map:
                 cmd = dec["cmd"]
-                # Global staff commands stay untouched by group-admin rule
                 if cmd in GLOBAL_ONLY_COMMANDS and not item["is_staff"]:
                     await msg.reply_text(
                         "⚠️ Sirf <b>Bot Owner</b> ya <b>Bot Mods</b> yeh command use kar sakte hain.",
@@ -179,12 +256,27 @@ async def _flush_batch_worker():
             _BATCH_WORKER_TASK = asyncio.create_task(_flush_batch_worker())
 
 
+async def shutdown_ai_worker() -> None:
+    global _BATCH_WORKER_TASK
+    task = _BATCH_WORKER_TASK
+    _BATCH_WORKER_TASK = None
+    if task and not task.done():
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+    _BATCH_QUEUE.clear()
+
+
 async def group_ai_mention_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
     global _BATCH_WORKER_TASK
     msg, chat, user = update.effective_message, update.effective_chat, update.effective_user
     if not msg or not chat or chat.type == "private":
         return
     if user and user.is_bot:
+        return
+    if not is_ai_enabled(chat.id):
         return
 
     bot_username = (context.bot.username or "").strip().lstrip("@")
@@ -193,8 +285,6 @@ async def group_ai_mention_watcher(update: Update, context: ContextTypes.DEFAULT
 
     is_anon = is_anon_admin_message(update)
     staff_ok = bool(user and not is_anon and is_bot_staff(user.id))
-
-    # Global staff ke liye group mention AI rule bypass (ignore)
     if staff_ok:
         return
 
@@ -229,11 +319,39 @@ async def ai_slash_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    text = " ".join(context.args or []).strip()
-    if not text:
-        await msg.reply_text("Use: <code>/ai stats</code> ya group mein <code>Vexena kya haal hai?</code>", parse_mode="HTML")
+    args = [a.strip() for a in (context.args or []) if a.strip()]
+    if not args:
+        state = "ON" if is_ai_enabled(chat.id) else "OFF"
+        await msg.reply_text(
+            f"🤖 <b>Group AI Status:</b> <code>{state}</code> (default OFF)\n"
+            "• Unlock / Lock: <code>/ai on</code> | <code>/ai off</code>\n"
+            "• Query: <code>/ai stats</code> ya group mein <code>Vexena kya haal hai?</code>",
+            parse_mode="HTML",
+        )
         return
 
+    sub = args[0].lower()
+    if sub in {"on", "off", "status"}:
+        if sub == "on":
+            set_ai_enabled(chat.id, True)
+            await msg.reply_text("🟢 Group AI <b>ON</b> kar diya gaya (API calls active).", parse_mode="HTML")
+        elif sub == "off":
+            set_ai_enabled(chat.id, False)
+            await msg.reply_text("🔴 Group AI <b>OFF</b> kar diya gaya (0 API calls).", parse_mode="HTML")
+        else:
+            state = "ON" if is_ai_enabled(chat.id) else "OFF"
+            await msg.reply_text(f"🤖 Group AI Status: <code>{state}</code>", parse_mode="HTML")
+        return
+
+    if not is_ai_enabled(chat.id):
+        await msg.reply_text(
+            "🔒 Is group mein AI <b>OFF</b> hai (0 API calls).\n"
+            "Chalu karne ke liye: <code>/ai on</code>",
+            parse_mode="HTML",
+        )
+        return
+
+    text = " ".join(args).strip()
     decisions = await _batch_call_gemini([{
         "update": update,
         "context": context,
@@ -242,7 +360,8 @@ async def ai_slash_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "is_staff": staff_ok,
     }])
     dec = decisions[0]
-    if dec["mode"] == "cmd" and dec["cmd"] in COMMAND_MAP:
+    cmd_map = get_command_map()
+    if dec["mode"] == "cmd" and dec["cmd"] in cmd_map:
         cmd = dec["cmd"]
         if cmd in GLOBAL_ONLY_COMMANDS and not staff_ok:
             await msg.reply_text(
