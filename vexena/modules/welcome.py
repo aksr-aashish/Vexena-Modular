@@ -17,8 +17,6 @@ from vexena.modules.logs import send_log
 DEFAULT_WELCOME = "👋 Welcome {mention} to <b>{chat}</b>! Rules follow karein aur enjoy karein."
 DEFAULT_GOODBYE = "👋 <b>{name}</b> ne group chhod diya. Alvida!"
 
-# In-memory Write-Through Cache:
-# {chat_id: {"welcome_enabled": bool, "welcome_text": str, "goodbye_enabled": bool, "goodbye_text": str}}
 WELCOME_CACHE: dict[int, dict] = {}
 
 
@@ -55,7 +53,6 @@ def _format_plain_text(template: str, user, chat) -> str:
 
 
 async def load_welcome_cache():
-    """Startup par PostgreSQL se saari welcome/goodbye settings RAM mein load karta hai."""
     try:
         rows = await repo.fetch_all_welcomes()
         for row in rows:
@@ -85,16 +82,13 @@ async def _save_to_db(chat_id: int, cfg: dict) -> str:
 
 
 def _extract_command_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> str:
-    """Command ke baad wala text (multiline included) ya replied message ka text nikalta hai."""
     msg = update.effective_message
     if msg and msg.reply_to_message and (msg.reply_to_message.text or msg.reply_to_message.caption):
         return (msg.reply_to_message.text or msg.reply_to_message.caption).strip()
-
     if msg and msg.text:
         parts = msg.text.split(None, 1)
         if len(parts) > 1:
             return parts[1].strip()
-
     return " ".join(context.args).strip()
 
 
@@ -105,7 +99,6 @@ async def welcome_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not msg or not chat:
         return
     cfg = _get_settings(chat.id)
-
     if not context.args:
         w_status = "ON" if cfg["welcome_enabled"] else "OFF"
         g_status = "ON" if cfg["goodbye_enabled"] else "OFF"
@@ -122,7 +115,6 @@ async def welcome_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode="HTML",
         )
         return
-
     arg = context.args[0].lower()
     if arg == "on":
         cfg["welcome_enabled"] = True
@@ -145,7 +137,6 @@ async def goodbye_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not msg or not chat:
         return
     cfg = _get_settings(chat.id)
-
     if not context.args:
         st = "ON" if cfg["goodbye_enabled"] else "OFF"
         await msg.reply_text(
@@ -153,7 +144,6 @@ async def goodbye_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode="HTML",
         )
         return
-
     arg = context.args[0].lower()
     if arg == "on":
         cfg["goodbye_enabled"] = True
@@ -175,7 +165,6 @@ async def setwelcome_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg, chat, admin = update.effective_message, update.effective_chat, update.effective_user
     if not msg or not chat:
         return
-
     text = _extract_command_text(update, context)
     if not text:
         await msg.reply_text(
@@ -184,7 +173,6 @@ async def setwelcome_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode="HTML",
         )
         return
-
     cfg = _get_settings(chat.id)
     cfg["welcome_text"] = text
     cfg["welcome_enabled"] = True
@@ -194,14 +182,12 @@ async def setwelcome_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     preview = _format_text(text, preview_user, chat)
     try:
         await msg.reply_text(
-            f"✅ Custom <b>Welcome message</b> save ho gaya ({escape(status)})!\n\n"
-            f"<b>Preview:</b>\n{preview}",
+            f"✅ Custom <b>Welcome message</b> save ho gaya ({escape(status)})!\n\n<b>Preview:</b>\n{preview}",
             parse_mode="HTML",
         )
     except TelegramError:
         await msg.reply_text(
-            f"✅ Custom Welcome message save ho gaya ({status})!\n\n"
-            f"Preview:\n{_format_plain_text(text, preview_user, chat)}"
+            f"✅ Custom Welcome message save ho gaya ({status})!\n\nPreview:\n{_format_plain_text(text, preview_user, chat)}"
         )
 
 
@@ -211,7 +197,6 @@ async def setgoodbye_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg, chat, admin = update.effective_message, update.effective_chat, update.effective_user
     if not msg or not chat:
         return
-
     text = _extract_command_text(update, context)
     if not text:
         await msg.reply_text(
@@ -220,7 +205,6 @@ async def setgoodbye_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode="HTML",
         )
         return
-
     cfg = _get_settings(chat.id)
     cfg["goodbye_text"] = text
     cfg["goodbye_enabled"] = True
@@ -230,14 +214,12 @@ async def setgoodbye_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     preview = _format_text(text, preview_user, chat)
     try:
         await msg.reply_text(
-            f"✅ Custom <b>Goodbye message</b> save ho gaya ({escape(status)})!\n\n"
-            f"<b>Preview:</b>\n{preview}",
+            f"✅ Custom <b>Goodbye message</b> save ho gaya ({escape(status)})!\n\n<b>Preview:</b>\n{preview}",
             parse_mode="HTML",
         )
     except TelegramError:
         await msg.reply_text(
-            f"✅ Custom Goodbye message save ho gaya ({status})!\n\n"
-            f"Preview:\n{_format_plain_text(text, preview_user, chat)}"
+            f"✅ Custom Goodbye message save ho gaya ({status})!\n\nPreview:\n{_format_plain_text(text, preview_user, chat)}"
         )
 
 
@@ -245,11 +227,9 @@ async def greet_new_members(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg, chat = update.effective_message, update.effective_chat
     if not msg or not chat or not msg.new_chat_members:
         return
-
     cfg = _get_settings(chat.id)
     if not cfg["welcome_enabled"]:
         return
-
     for member in msg.new_chat_members:
         if member.is_bot:
             continue
@@ -267,15 +247,12 @@ async def say_goodbye(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg, chat = update.effective_message, update.effective_chat
     if not msg or not chat or not msg.left_chat_member:
         return
-
     member = msg.left_chat_member
     if member.is_bot:
         return
-
     cfg = _get_settings(chat.id)
     if not cfg["goodbye_enabled"]:
         return
-
     text = _format_text(cfg["goodbye_text"], member, chat)
     try:
         await chat.send_message(text, parse_mode="HTML")
@@ -287,33 +264,23 @@ async def say_goodbye(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def on_bot_added(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Jab bot kisi naye Group ya Channel mein add ho, ek warm thank-you message bhejta hai."""
     cmu = update.my_chat_member
     if not cmu:
         return
-
     old_status = cmu.old_chat_member.status
     new_status = cmu.new_chat_member.status
     if old_status not in ("left", "kicked") or new_status not in ("member", "administrator"):
         return
-
     chat = cmu.chat
     bot_username = (context.bot.username or "").strip().lstrip("@")
     bot_name = escape(context.bot.first_name or "Vexena")
     chat_title = escape(chat.title or "this chat")
-
     try:
         if chat.type in ("group", "supergroup"):
             kb = (
                 InlineKeyboardMarkup([[
-                    InlineKeyboardButton(
-                        "🚀 Setup Guide (PM)",
-                        url=f"https://t.me/{bot_username}?start=setup",
-                    ),
-                    InlineKeyboardButton(
-                        "📚 Help",
-                        url=f"https://t.me/{bot_username}?start=help",
-                    ),
+                    InlineKeyboardButton("🚀 Setup Guide (PM)", url=f"https://t.me/{bot_username}?start=setup"),
+                    InlineKeyboardButton("📚 Help", url=f"https://t.me/{bot_username}?start=help"),
                 ]])
                 if bot_username
                 else None
@@ -344,17 +311,11 @@ def register_handlers(app: Application):
     app.add_handler(CommandHandler("setwelcome", setwelcome_cmd))
     app.add_handler(CommandHandler("setgoodbye", setgoodbye_cmd))
     app.add_handler(
-        MessageHandler(
-            filters.ChatType.GROUPS & filters.StatusUpdate.NEW_CHAT_MEMBERS,
-            greet_new_members,
-        ),
+        MessageHandler(filters.ChatType.GROUPS & filters.StatusUpdate.NEW_CHAT_MEMBERS, greet_new_members),
         group=6,
     )
     app.add_handler(
-        MessageHandler(
-            filters.ChatType.GROUPS & filters.StatusUpdate.LEFT_CHAT_MEMBER,
-            say_goodbye,
-        ),
+        MessageHandler(filters.ChatType.GROUPS & filters.StatusUpdate.LEFT_CHAT_MEMBER, say_goodbye),
         group=6,
     )
     app.add_handler(ChatMemberHandler(on_bot_added, ChatMemberHandler.MY_CHAT_MEMBER))
