@@ -1,8 +1,8 @@
 import io
-import json
 import logging
 import re
 import time
+from collections import OrderedDict
 from html import escape
 from telegram import Poll, Update
 from telegram.ext import (
@@ -23,18 +23,24 @@ from vexena.utils.helpers import (
 logger = logging.getLogger(__name__)
 
 # Active study quizzes per chat:
-# {chat_id: {"topic": str, "questions": [...], "index": int, "scores": {uid: {"name": str, "score": int}}, "answered": {uid: bool}}}
 ACTIVE_QUIZZES: dict[int, dict] = {}
-# Map Telegram poll_id -> (chat_id, correct_option_id)
-POLL_LOOKUP: dict[str, tuple[int, int]] = {}
-# Manual builder drafts per (chat_id, user_id):
-# {"topic": str, "questions": [...], "pending_q": str | None, "pending_opts": list[str]}
+# Bounded LRU poll lookup: poll_id -> (chat_id, correct_option_id, created_at)
+MAX_POLL_LOOKUP = 2000
+POLL_LOOKUP: OrderedDict[str, tuple[int, int, float]] = OrderedDict()
+# Manual builder drafts per (chat_id, user_id)
 MANUAL_DRAFTS: dict[tuple[int, int], dict] = {}
 # Pending file quiz count per (chat_id, user_id)
 PENDING_FILE_COUNTS: dict[tuple[int, int], int] = {}
 
 MAX_DOC_BYTES = 2 * 1024 * 1024  # 2 MB Termux RAM-safe cap
 MAX_SOURCE_CHARS = 12000
+
+
+def _remember_poll(poll_id: str, chat_id: int, correct_id: int) -> None:
+    POLL_LOOKUP[poll_id] = (chat_id, correct_id, time.time())
+    POLL_LOOKUP.move_to_end(poll_id)
+    while len(POLL_LOOKUP) > MAX_POLL_LOOKUP:
+        POLL_LOOKUP.popitem(last=False)
 
 
 def _fallback_questions(topic: str, count: int) -> list[dict]:
@@ -231,11 +237,11 @@ async def _send_quiz_poll(bot, chat_id: int, session: dict) -> None:
         is_anonymous=False,
     )
     if msg.poll:
-        POLL_LOOKUP[msg.poll.id] = (chat_id, q["correct"])
+        _remember_poll(msg.poll.id, chat_id, q["correct"])
 
 
 async def quiz_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    msg, chat, user = update.effective_message, update.effective_chat, update.effective_user
+    msg, chat = update.effective_message, update.effective_chat
     if not msg or not chat or chat.type == "private":
         if msg:
             await msg.reply_text("Yeh command sirf <b>Groups</b> mein kaam karta hai.", parse_mode="HTML")
@@ -312,7 +318,7 @@ async def document_quiz_watcher(update: Update, context: ContextTypes.DEFAULT_TY
     try:
         tg_file = await context.bot.get_file(doc.file_id)
         raw_bytes = bytes(await tg_file.download_as_bytearray())
-        source_text = _extract_document_text(fname, raw_bytes)
+        source_text = await asyncio.to_thread(_extract_document_text, fname, raw_bytes)
     except Exception as exc:
         logger.warning("study_quiz: doc read failed (%s)", exc)
         await status.edit_text("⚠️ File read nahi ho payi.", parse_mode="HTML")
@@ -435,7 +441,7 @@ async def poll_answer_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE
     lookup = POLL_LOOKUP.get(ans.poll_id)
     if not lookup:
         return
-    chat_id, correct_id = lookup
+    chat_id, correct_id, _ = lookup
     session = ACTIVE_QUIZZES.get(chat_id)
     if not session:
         return
