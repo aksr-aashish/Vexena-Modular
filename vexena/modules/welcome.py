@@ -294,12 +294,11 @@ async def on_bot_added(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     old_status = cmu.old_chat_member.status
     new_status = cmu.new_chat_member.status
-    # Sirf naya add hone par trigger ho (dubara promote hone par spam na ho)
     if old_status not in ("left", "kicked") or new_status not in ("member", "administrator"):
         return
 
     chat = cmu.chat
-    bot_username = context.bot.username or ""
+    bot_username = (context.bot.username or "").strip().lstrip("@")
     bot_name = escape(context.bot.first_name or "Vexena")
     chat_title = escape(chat.title or "this chat")
 
@@ -309,11 +308,11 @@ async def on_bot_added(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 InlineKeyboardMarkup([[
                     InlineKeyboardButton(
                         "🚀 Setup Guide (PM)",
-                        url=f"[https://t.me/](https://t.me/){bot_username}?start=setup",
+                        url=f"https://t.me/{bot_username}?start=setup",
                     ),
                     InlineKeyboardButton(
                         "📚 Help",
-                        url=f"[https://t.me/](https://t.me/){bot_username}?start=help",
+                        url=f"https://t.me/{bot_username}?start=help",
                     ),
                 ]])
                 if bot_username
