@@ -3,6 +3,9 @@ from .groups import (
     ensure_rules_locks_columns,
     ensure_logs_blacklist_columns,
     ensure_approved_column,
+    ensure_ai_column,
+    fetch_all_ai_enabled,
+    save_ai_enabled,
     fetch_all_groups,
     fetch_all_welcomes,
     save_welcome_settings,
@@ -69,6 +72,7 @@ from .mongo import (
     create_spam_report,
     get_spam_report,
     resolve_spam_report,
+    update_spam_report_review,
 )
 
 __all__ = [
@@ -76,6 +80,9 @@ __all__ = [
     "ensure_rules_locks_columns",
     "ensure_logs_blacklist_columns",
     "ensure_approved_column",
+    "ensure_ai_column",
+    "fetch_all_ai_enabled",
+    "save_ai_enabled",
     "fetch_all_groups",
     "fetch_all_welcomes",
     "save_welcome_settings",
@@ -134,4 +141,5 @@ __all__ = [
     "create_spam_report",
     "get_spam_report",
     "resolve_spam_report",
+    "update_spam_report_review",
 ]
