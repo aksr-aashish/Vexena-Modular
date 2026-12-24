@@ -72,7 +72,6 @@ async def fetch_user_history(
     target_id: int,
     limit: int = 10,
 ) -> list[dict] | None:
-    """User ka moderation history return karta hai (Mongo disconnected ho to None)."""
     if mongo_mod.mongo_db is None:
         return None
     cursor = (
@@ -91,7 +90,6 @@ async def fetch_recent_logs(
     limit: int = 15,
     action_filter: str | None = None,
 ) -> list[dict] | None:
-    """Group ke recent moderation logs return karta hai (Mongo disconnected ho to None)."""
     if mongo_mod.mongo_db is None:
         return None
     query: dict = {"chat_id": chat_id}
@@ -119,7 +117,6 @@ async def is_message_reported(chat_id: int, message_id: int) -> bool:
 
 
 async def create_spam_report(doc: dict) -> str:
-    """Returns 'ok', 'duplicate', or 'no_db'."""
     if mongo_mod.mongo_db is None:
         return "no_db"
     try:
@@ -127,6 +124,16 @@ async def create_spam_report(doc: dict) -> str:
         return "ok"
     except DuplicateKeyError:
         return "duplicate"
+
+
+async def update_spam_report_review(report_id: str, fields: dict) -> bool:
+    if mongo_mod.mongo_db is None or not fields:
+        return False
+    await mongo_mod.mongo_db.pending_spam_reports.update_one(
+        {"report_id": report_id},
+        {"$set": fields},
+    )
+    return True
 
 
 async def get_spam_report(report_id: str) -> dict | None:
@@ -144,7 +151,6 @@ async def resolve_spam_report(
     decided_by: int,
     final_phrase: str = "",
 ) -> dict | None:
-    """Atomic status update pending -> approved/denied (double click safe)."""
     if mongo_mod.mongo_db is None:
         return None
     return await mongo_mod.mongo_db.pending_spam_reports.find_one_and_update(
