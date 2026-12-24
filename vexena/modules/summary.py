@@ -35,7 +35,10 @@ async def summary_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if args and args[0] == "stats":
         buf_count = len(cache.CHAT_BUFFERS.get(chat.id, ()))
-        active = sum(1 for k, v in cache.SUMMARY_CACHE.items() if k[0] == chat.id and (time.time() - v["ts"]) < cache.SUMMARY_CACHE_TTL)
+        active = sum(
+            1 for k, v in cache.SUMMARY_CACHE.items()
+            if k[0] == chat.id and (time.time() - v["ts"]) < cache.SUMMARY_CACHE_TTL
+        )
         await msg.reply_text(
             f"📊 <b>Summary Cache</b>\n• <b>Buffered:</b> <code>{buf_count}/{cache.BUFFER_MAX_PER_CHAT}</code>\n"
             f"• <b>Active 10m Cache:</b> <code>{active}</code>",
