@@ -1,6 +1,7 @@
 from vexena.db import postgres as pg_mod
 
 _approved_col_ready = False
+_ai_col_ready = False
 
 
 async def ensure_welcome_columns():
@@ -56,6 +57,45 @@ async def ensure_approved_column():
             """
         )
     _approved_col_ready = True
+
+
+async def ensure_ai_column():
+    global _ai_col_ready
+    if _ai_col_ready or not pg_mod.pg_pool:
+        return
+    async with pg_mod.pg_pool.acquire() as conn:
+        await conn.execute(
+            """
+            ALTER TABLE groups
+            ADD COLUMN IF NOT EXISTS ai_enabled BOOLEAN DEFAULT FALSE
+            """
+        )
+    _ai_col_ready = True
+
+
+async def fetch_all_ai_enabled():
+    if not pg_mod.pg_pool:
+        return []
+    await ensure_ai_column()
+    async with pg_mod.pg_pool.acquire() as conn:
+        return await conn.fetch("SELECT chat_id, ai_enabled FROM groups")
+
+
+async def save_ai_enabled(chat_id: int, enabled: bool):
+    if not pg_mod.pg_pool:
+        return
+    await ensure_ai_column()
+    async with pg_mod.pg_pool.acquire() as conn:
+        await conn.execute(
+            """
+            INSERT INTO groups (chat_id, ai_enabled)
+            VALUES ($1, $2)
+            ON CONFLICT (chat_id) DO UPDATE
+            SET ai_enabled = EXCLUDED.ai_enabled
+            """,
+            chat_id,
+            enabled,
+        )
 
 
 async def fetch_all_groups():
