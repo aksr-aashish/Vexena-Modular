@@ -58,10 +58,7 @@ def get_pm_start_keyboard(bot_username: str) -> InlineKeyboardMarkup:
 def get_group_start_keyboard(bot_username: str) -> InlineKeyboardMarkup:
     if bot_username:
         return InlineKeyboardMarkup([[
-            InlineKeyboardButton(
-                "💬 Open in PM",
-                url=f"https://t.me/{bot_username}?start=help",
-            )
+            InlineKeyboardButton("💬 Open in PM", url=f"https://t.me/{bot_username}?start=help")
         ]])
     return InlineKeyboardMarkup([[InlineKeyboardButton("📚 Commands", callback_data="help_main")]])
 
@@ -91,6 +88,7 @@ def get_help_keyboard(is_pm: bool = True) -> InlineKeyboardMarkup:
             InlineKeyboardButton("🚫 Blacklist", callback_data="help_blacklist"),
             InlineKeyboardButton("✅ Approved Users", callback_data="help_approved"),
         ],
+        [InlineKeyboardButton("🤖 AI Lock & Summary", callback_data="help_ai")],
         bottom,
     ])
 
@@ -205,6 +203,14 @@ HELP_PAGES = {
         "• <code>/approved</code> — Group ke approved users ki list\n"
         "• <code>/approval</code> — Check karein user approved hai ya nahi\n"
         "• <code>/unapproveall</code> — Sabhi approvals clear karein (Admin)"
+    ),
+    "help_ai": (
+        "🤖 <b>Group AI Lock &amp; Chat Summaries</b>\n"
+        "• <code>/ai on</code> — Group AI unlock (batched API calls active)\n"
+        "• <code>/ai off</code> — Group AI lock (<b>default OFF</b>, 0 API calls)\n"
+        "• <code>/ai status</code> — Current AI lock status\n"
+        "• <code>/ai &lt;query&gt;</code> — Hinglish command/chat (ON hone par)\n"
+        "• <code>/summary [limit|stats|refresh|clear]</code> — 10-min cached chat summary"
     ),
 }
 
