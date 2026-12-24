@@ -166,6 +166,50 @@ async def _post_gemini_json(url: str, api_key: str, payload: dict) -> tuple[int,
         return code, (json.loads(body_str) if code == 200 and body_str else None)
 
 
+async def review_spam_batch_with_gemini(texts: list[str]) -> list[dict]:
+    """Multiple messages ko ek hi Gemini call mein batch karke review karta hai."""
+    samples = [(t or "")[:300].strip() for t in texts[:10]]
+    if not samples:
+        return []
+    if len(samples) == 1:
+        return [await review_spam_with_gemini(samples[0])]
+
+    api_key = get_gemini_api_key()
+    if not api_key:
+        return [{"verdict": "Uncertain", "confidence": 0, "phrase": local_extract_phrase(s), "source": "local"} for s in samples]
+
+    model = get_gemini_model().removeprefix("models/").split(":", 1)[0].strip() or "gemini-2.5-flash"
+    host = "generativelanguage.googleapis.com"
+    numbered = "\n".join(f"{i+1}. {s}" for i, s in enumerate(samples))
+    prompt = (
+        "Classify each Telegram message as Likely Scam, Likely Spam, Uncertain, or Normal Chat. "
+        'Respond ONLY with JSON: {"results": [{"i": 1, "verdict": "...", "phrase": "2-4 words or empty"}]}\n\n'
+        f"{numbered}"
+    )
+
+    if api_key.startswith("AQ."):
+        url = f"https://{host}/v1beta/interactions"
+        payload = {"model": model, "input": prompt}
+    else:
+        url = f"https://{host}/v1beta/models/{model}:generateContent"
+        payload = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"}}
+
+    try:
+        code, body = await _post_gemini_json(url, api_key, payload)
+        parsed = _extract_json_block(_extract_response_text(body)) if code == 200 and body else None
+        items = (parsed or {}).get("results") or []
+        out = []
+        for idx, s in enumerate(samples):
+            match = items[idx] if idx < len(items) and isinstance(items[idx], dict) else {}
+            v = str(match.get("verdict") or "Uncertain").strip()
+            v = v if v in _ALLOWED_VERDICTS else "Uncertain"
+            p = _clean_phrase(match.get("phrase", "")) or (local_extract_phrase(s) if v != "Normal Chat" else "")
+            out.append({"verdict": v, "confidence": 0, "phrase": p, "source": "gemini"})
+        return out
+    except Exception:
+        return [{"verdict": "Uncertain", "confidence": 0, "phrase": local_extract_phrase(s), "source": "local"} for s in samples]
+
+
 async def review_spam_with_gemini(text: str) -> dict:
     """Gemini REST API se reported message review karta hai (timeout/error par local fallback)."""
     msg_sample = (text or "")[:1000].strip()
@@ -260,3 +304,4 @@ async def review_spam_with_gemini(text: str) -> dict:
         logger.warning("Gemini review failed: %s: %s", type(e).__name__, e)
         fallback["reason"] = f"Gemini error: {type(e).__name__} (local extractor used)."
         return fallback
+        
