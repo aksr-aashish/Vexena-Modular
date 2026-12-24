@@ -11,16 +11,13 @@ ADMIN_PERMS = (
 
 def pm_start_text(user_name: str, bot_name: str) -> str:
     return (
-        f"✦ <b>Namaste {escape(user_name)}!</b>\n"
-        f"Main <b>{escape(bot_name)}</b> hoon — aapka fast aur smart <b>Group Management Bot</b>.\n\n"
-        f"<b>Main Features:</b>\n"
-        f"• 🛡 <b>Anti-Spam &amp; Global Trust</b> — Cross-group score (<code>-10..+10</code>), Raid Shield &amp; AI-reviewed spam queue\n"
-        f"• 🔨 <b>Moderation</b> — Reply, <code>@username</code> aur User ID se ban, mute, kick, warn\n"
-        f"• ✅ <b>Approved Users</b> — Trusted members ko Anti-Spam, Locks &amp; Blacklist bypass\n"
-        f"• 👋 <b>Welcome &amp; Rules</b> — Custom greeting, goodbye aur locks\n"
-        f"• 📝 <b>Notes, Filters &amp; Blacklist</b> — DB synced auto-replies aur blocked words\n"
-        f"• 📋 <b>Logs &amp; History</b> — Live log channel, <code>/history</code> &amp; <code>/recentlogs</code>\n\n"
-        f"<i>Shuru karne ke liye neeche se option chunein:</i>"
+        f"✦ <b>Hey {escape(user_name)}, welcome to {escape(bot_name)}</b>\n\n"
+        f"<i>Smart. Silent. Unstoppable.</i>\n\n"
+        f"Group sambhalne ke liye ab 4 alag bots ki zaroorat nahi — "
+        f"spam rokna ho, late chat ki 2-second summary chahiye ho, "
+        f"ya bas group ko clean aur active rakhna ho, <b>{escape(bot_name)}</b> "
+        f"parde ke peeche silently sab handle karti hai.\n\n"
+        f"<i>Neeche se shuru karo — saare commands Help Menu mein hain:</i>"
     )
 
 
