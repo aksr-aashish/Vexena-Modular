@@ -88,7 +88,10 @@ def get_help_keyboard(is_pm: bool = True) -> InlineKeyboardMarkup:
             InlineKeyboardButton("🚫 Blacklist", callback_data="help_blacklist"),
             InlineKeyboardButton("✅ Approved Users", callback_data="help_approved"),
         ],
-        [InlineKeyboardButton("🤖 AI Lock & Summary", callback_data="help_ai")],
+        [
+            InlineKeyboardButton("🤖 AI Lock & Summary", callback_data="help_ai"),
+            InlineKeyboardButton("📝 Study Quiz", callback_data="help_ai"),
+        ],
         bottom,
     ])
 
@@ -205,12 +208,14 @@ HELP_PAGES = {
         "• <code>/unapproveall</code> — Sabhi approvals clear karein (Admin)"
     ),
     "help_ai": (
-        "🤖 <b>Group AI Lock &amp; Chat Summaries</b>\n"
-        "• <code>/ai on</code> — Group AI unlock (batched API calls active)\n"
-        "• <code>/ai off</code> — Group AI lock (<b>default OFF</b>, 0 API calls)\n"
-        "• <code>/ai status</code> — Current AI lock status\n"
+        "🤖 <b>Group AI Lock, Summary &amp; Study Quiz</b>\n"
+        "• <code>/ai on</code> | <code>off</code> | <code>status</code> — Group AI lock (default OFF)\n"
         "• <code>/ai &lt;query&gt;</code> — Hinglish command/chat (ON hone par)\n"
-        "• <code>/summary [limit|stats|refresh|clear]</code> — 10-min cached chat summary"
+        "• <code>/summary [limit|stats|refresh|clear]</code> — 10-min cached chat summary\n"
+        "• <code>/quiz &lt;topic&gt; [1-5]</code> — Topic se 4-option MCQ poll\n"
+        "• <code>/quizfile [1-5]</code> — <code>.pdf</code> / <code>.txt</code> se quiz poll\n"
+        "• <code>/addq Q | O1 | O2 | O3 | O4 | 1-4</code> — Manual question jodein\n"
+        "• <code>/startquiz</code> | <code>/quiznext</code> | <code>/quizstop</code> — Quiz control &amp; rank"
     ),
 }
 
