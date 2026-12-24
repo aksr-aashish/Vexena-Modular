@@ -35,6 +35,7 @@ BATCH_WINDOW_SECS = 2.0
 MAX_BATCH_SIZE = 8
 _BATCH_QUEUE: deque[dict] = deque()
 _BATCH_WORKER_TASK: asyncio.Task | None = None
+_BACKGROUND_TASKS: set[asyncio.Task] = set()
 
 COMMAND_SPECS: dict[str, tuple[str, str]] = {
     "stats": ("basic", "stats_cmd"),
@@ -72,15 +73,45 @@ _COMMAND_MAP_CACHE: dict[str, object] | None = None
 GLOBAL_ONLY_COMMANDS = {"rmspamword", "setglobaltrust", "resetglobaltrust"}
 
 
+def _track_task(coro) -> asyncio.Task:
+    task = asyncio.create_task(coro)
+    _BACKGROUND_TASKS.add(task)
+
+    def _done(t: asyncio.Task):
+        _BACKGROUND_TASKS.discard(t)
+        if not t.cancelled():
+            exc = t.exception()
+            if exc:
+                logger.warning("owner_ai background task error: %s", exc)
+
+    task.add_done_callback(_done)
+    return task
+
+
+async def load_ai_cache() -> None:
+    fetch_fn = getattr(repo, "fetch_all_ai_enabled", None)
+    if not callable(fetch_fn):
+        return
+    try:
+        rows = await fetch_fn()
+        AI_ENABLED_CACHE.clear()
+        for row in rows:
+            AI_ENABLED_CACHE[row["chat_id"]] = bool(row["ai_enabled"])
+        logger.info("✦ AI Lock Cache Loaded: %d groups.", len(rows))
+    except Exception as exc:
+        logger.warning("AI Lock Cache load skipped: %s", exc)
+
+
 def is_ai_enabled(chat_id: int) -> bool:
     return AI_ENABLED_CACHE.get(chat_id, False)
 
 
 def set_ai_enabled(chat_id: int, enabled: bool) -> None:
-    AI_ENABLED_CACHE[chat_id] = bool(enabled)
+    state = bool(enabled)
+    AI_ENABLED_CACHE[chat_id] = state
     save_fn = getattr(repo, "save_ai_enabled", None)
     if callable(save_fn):
-        asyncio.create_task(save_fn(chat_id, bool(enabled)))
+        _track_task(save_fn(chat_id, state))
 
 
 def get_command_map() -> dict[str, object]:
@@ -267,6 +298,11 @@ async def shutdown_ai_worker() -> None:
         except asyncio.CancelledError:
             pass
     _BATCH_QUEUE.clear()
+    if _BACKGROUND_TASKS:
+        pending = list(_BACKGROUND_TASKS)
+        for t in pending:
+            t.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 async def group_ai_mention_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -285,9 +321,6 @@ async def group_ai_mention_watcher(update: Update, context: ContextTypes.DEFAULT
 
     is_anon = is_anon_admin_message(update)
     staff_ok = bool(user and not is_anon and is_bot_staff(user.id))
-    if staff_ok:
-        return
-
     admin_ok = is_anon or await is_admin(update)
     text = (msg.text or msg.caption or "").strip()
     if not text:
@@ -299,7 +332,7 @@ async def group_ai_mention_watcher(update: Update, context: ContextTypes.DEFAULT
         "context": context,
         "text": text,
         "is_admin": admin_ok,
-        "is_staff": False,
+        "is_staff": staff_ok,
     })
     if _BATCH_WORKER_TASK is None or _BATCH_WORKER_TASK.done():
         _BATCH_WORKER_TASK = asyncio.create_task(_flush_batch_worker())
@@ -334,10 +367,10 @@ async def ai_slash_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if sub in {"on", "off", "status"}:
         if sub == "on":
             set_ai_enabled(chat.id, True)
-            await msg.reply_text("🟢 Group AI <b>ON</b> kar diya gaya (API calls active).", parse_mode="HTML")
+            await msg.reply_text("🟢 Group AI <b>ON</b> kar diya gaya (API calls active, DB synced).", parse_mode="HTML")
         elif sub == "off":
             set_ai_enabled(chat.id, False)
-            await msg.reply_text("🔴 Group AI <b>OFF</b> kar diya gaya (0 API calls).", parse_mode="HTML")
+            await msg.reply_text("🔴 Group AI <b>OFF</b> kar diya gaya (0 API calls, DB synced).", parse_mode="HTML")
         else:
             state = "ON" if is_ai_enabled(chat.id) else "OFF"
             await msg.reply_text(f"🤖 Group AI Status: <code>{state}</code>", parse_mode="HTML")
