@@ -7,7 +7,6 @@ from telegram.ext import Application, ContextTypes
 
 from config import BOT_TOKEN
 from vexena.db import init_databases, close_databases
-from vexena.antispam.ai_review import close_http_client
 from vexena.antispam.core import flush_dirty_trust
 from vexena.modules.antispam import load_db_cache
 from vexena.modules.afk import load_afk_cache
@@ -26,7 +25,7 @@ logging.basicConfig(
     datefmt="%H:%M:%S",
     level=logging.INFO,
 )
-for noisy_logger in ("httpx", "httpcore", "telegram", "apscheduler"):
+for noisy_logger in ("httpx", "httpcore", "telegram", "apscheduler", "pymongo", "motor"):
     logging.getLogger(noisy_logger).setLevel(logging.WARNING)
 
 logger = logging.getLogger("vexena")
@@ -51,12 +50,20 @@ async def post_init(app: Application):
 async def post_shutdown(app: Application):
     cancel_pending_reminders()
     try:
+        from vexena.modules.antispam import shutdown_antispam_tasks
+        await shutdown_antispam_tasks()
+    except Exception as e:
+        logger.warning(f"Antispam tasks shutdown skipped: {e}")
+    try:
         from vexena.modules.owner_ai import shutdown_ai_worker
         await shutdown_ai_worker()
     except Exception as e:
         logger.warning(f"AI worker shutdown skipped: {e}")
     try:
-        await close_http_client()
+        from vexena.antispam import ai_review
+        close_fn = getattr(ai_review, "close_http_client", None)
+        if callable(close_fn):
+            await close_fn()
     except Exception as e:
         logger.warning(f"HTTP client close skipped: {e}")
     await flush_dirty_trust()
