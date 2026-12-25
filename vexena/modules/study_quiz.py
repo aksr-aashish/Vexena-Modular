@@ -1,3 +1,4 @@
+import asyncio
 import io
 import logging
 import re
@@ -22,17 +23,13 @@ from vexena.utils.helpers import (
 
 logger = logging.getLogger(__name__)
 
-# Active study quizzes per chat:
 ACTIVE_QUIZZES: dict[int, dict] = {}
-# Bounded LRU poll lookup: poll_id -> (chat_id, correct_option_id, created_at)
 MAX_POLL_LOOKUP = 2000
 POLL_LOOKUP: OrderedDict[str, tuple[int, int, float]] = OrderedDict()
-# Manual builder drafts per (chat_id, user_id)
 MANUAL_DRAFTS: dict[tuple[int, int], dict] = {}
-# Pending file quiz count per (chat_id, user_id)
 PENDING_FILE_COUNTS: dict[tuple[int, int], int] = {}
 
-MAX_DOC_BYTES = 2 * 1024 * 1024  # 2 MB Termux RAM-safe cap
+MAX_DOC_BYTES = 2 * 1024 * 1024
 MAX_SOURCE_CHARS = 12000
 
 
@@ -339,7 +336,6 @@ async def document_quiz_watcher(update: Update, context: ContextTypes.DEFAULT_TY
 
 
 async def addq_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Format: /addq Question | Opt1 | Opt2 | Opt3 | Opt4 | correct(1-4) [| explanation]"""
     msg, chat, user = update.effective_message, update.effective_chat, update.effective_user
     if not msg or not chat or chat.type == "private" or not user:
         return
@@ -441,6 +437,7 @@ async def poll_answer_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE
     lookup = POLL_LOOKUP.get(ans.poll_id)
     if not lookup:
         return
+    POLL_LOOKUP.move_to_end(ans.poll_id)
     chat_id, correct_id, _ = lookup
     session = ACTIVE_QUIZZES.get(chat_id)
     if not session:
