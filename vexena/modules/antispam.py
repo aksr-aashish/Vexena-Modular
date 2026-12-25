@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import math
 import time
 from html import escape
@@ -28,7 +29,33 @@ from vexena.antispam.core import (
     RAID_COOLDOWN_UNTIL,
 )
 
+logger = logging.getLogger(__name__)
 SPAMWORDS_PER_PAGE = 25
+_BG_TASKS: set[asyncio.Task] = set()
+
+
+def _track_task(coro) -> asyncio.Task:
+    task = asyncio.create_task(coro)
+    _BG_TASKS.add(task)
+
+    def _on_done(t: asyncio.Task):
+        _BG_TASKS.discard(t)
+        if not t.cancelled():
+            exc = t.exception()
+            if exc:
+                logger.warning("antispam bg task failed: %s", exc)
+
+    task.add_done_callback(_on_done)
+    return task
+
+
+async def shutdown_antispam_tasks() -> None:
+    if not _BG_TASKS:
+        return
+    pending = list(_BG_TASKS)
+    for task in pending:
+        task.cancel()
+    await asyncio.gather(*pending, return_exceptions=True)
 
 
 async def _require_bot_staff(update: Update) -> bool:
@@ -82,18 +109,18 @@ async def antispam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     arg = context.args[0].lower()
     if arg == "on":
         core.ANTISPAM_ENABLED[chat.id] = True
-        asyncio.create_task(repo.save_group_setting(chat.id, True))
-        asyncio.create_task(send_log(context.bot, chat, admin, "antispam_on", None, "Anti-Spam enabled"))
+        _track_task(repo.save_group_setting(chat.id, True))
+        _track_task(send_log(context.bot, chat, admin, "antispam_on", None, "Anti-Spam enabled"))
         await msg.reply_text("🛡 Anti-Spam <b>ON</b> (DB mein saved).", parse_mode="HTML")
     elif arg == "off":
         core.ANTISPAM_ENABLED[chat.id] = False
-        asyncio.create_task(repo.save_group_setting(chat.id, False))
-        asyncio.create_task(send_log(context.bot, chat, admin, "antispam_off", None, "Anti-Spam disabled"))
+        _track_task(repo.save_group_setting(chat.id, False))
+        _track_task(send_log(context.bot, chat, admin, "antispam_off", None, "Anti-Spam disabled"))
         await msg.reply_text("Anti-Spam <b>OFF</b> (DB mein saved).", parse_mode="HTML")
     elif arg == "unlock":
         core.RAID_LOCK_UNTIL[chat.id] = 0
-        asyncio.create_task(repo.save_raid_state(chat.id, 0, core.RAID_COOLDOWN_UNTIL.get(chat.id, 0)))
-        asyncio.create_task(send_log(context.bot, chat, admin, "raid_unlock", None, "Raid Shield unlocked early"))
+        _track_task(repo.save_raid_state(chat.id, 0, core.RAID_COOLDOWN_UNTIL.get(chat.id, 0)))
+        _track_task(send_log(context.bot, chat, admin, "raid_unlock", None, "Raid Shield unlocked early"))
         await msg.reply_text("Raid Shield <b>unlock</b> kar diya gaya.", parse_mode="HTML")
     elif arg == "reload":
         count = await core.reload_keywords()
@@ -125,9 +152,13 @@ async def allow_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     item = " ".join(context.args).strip().lower()
+    if not item:
+        await msg.reply_text("Format: <code>/allow youtube.com</code>", parse_mode="HTML")
+        return
+
     core.WHITELIST[chat.id].add(item)
-    asyncio.create_task(repo.save_whitelist(chat.id, sorted(core.WHITELIST[chat.id])))
-    asyncio.create_task(send_log(context.bot, chat, admin, "whitelist_add", None, f"Allowed: {item}"))
+    _track_task(repo.save_whitelist(chat.id, sorted(core.WHITELIST[chat.id])))
+    _track_task(send_log(context.bot, chat, admin, "whitelist_add", None, f"Allowed: {item}"))
     await msg.reply_text(
         f"<code>{escape(item)}</code> ko whitelist mein add kar diya gaya (DB synced).",
         parse_mode="HTML",
@@ -224,9 +255,9 @@ async def rmspamword_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         sources.append("MongoDB")
     source_str = " + ".join(sources)
 
-    asyncio.create_task(repo.log_action(chat.id, staff.id, None, "rmspamword", f"{phrase} ({source_str})"))
+    _track_task(repo.log_action(chat.id, staff.id, None, "rmspamword", f"{phrase} ({source_str})"))
     if chat.type != "private":
-        asyncio.create_task(send_log(context.bot, chat, staff, "rmspamword", None, f"Removed: {phrase} ({source_str})"))
+        _track_task(send_log(context.bot, chat, staff, "rmspamword", None, f"Removed: {phrase} ({source_str})"))
     await msg.reply_text(
         f"✅ <code>{escape(phrase)}</code> global spam list se hata diya gaya ({escape(source_str)}).\n"
         f"<i>Ab total keywords: <code>{len(core.SCAM_KEYWORDS)}</code>.</i>",
