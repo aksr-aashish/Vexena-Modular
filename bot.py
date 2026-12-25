@@ -7,6 +7,7 @@ from telegram.ext import Application, ContextTypes
 
 from config import BOT_TOKEN
 from vexena.db import init_databases, close_databases
+from vexena.antispam.ai_review import close_http_client
 from vexena.antispam.core import flush_dirty_trust
 from vexena.modules.antispam import load_db_cache
 from vexena.modules.afk import load_afk_cache
@@ -54,6 +55,10 @@ async def post_shutdown(app: Application):
         await shutdown_ai_worker()
     except Exception as e:
         logger.warning(f"AI worker shutdown skipped: {e}")
+    try:
+        await close_http_client()
+    except Exception as e:
+        logger.warning(f"HTTP client close skipped: {e}")
     await flush_dirty_trust()
     await close_databases()
     logger.info("✦ Vexena shutdown complete")
