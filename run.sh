@@ -2,17 +2,37 @@
 
 cd ~/Vexena-Modular || exit
 
-CHECK_INTERVAL=30   # Har 30 second mein GitHub check karega
+CHECK_INTERVAL=60   # Har 60 second mein GitHub check karega
+
+check_net() {
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsS --max-time 5 https://api.telegram.org >/dev/null 2>&1 && return 0
+    fi
+    python - <<'PY' >/dev/null 2>&1
+import socket
+try:
+    with socket.create_connection(("api.telegram.org", 443), timeout=5):
+        raise SystemExit(0)
+except OSError:
+    raise SystemExit(1)
+PY
+}
 
 while true; do
     echo "✦ Checking internet connection..."
-    until ping -c 1 -W 3 api.telegram.org >/dev/null 2>&1; do
+    until check_net; do
         echo "Network down hai... 5 second mein dubara check kar raha hoon."
         sleep 5
     done
 
     echo "✦ Network UP! Pulling latest code..."
     git pull --quiet
+
+    if ! python -m compileall -q bot.py vexena; then
+        echo "⚠️ Syntax/compile error mila! 30s baad dubara try karunga."
+        sleep 30
+        continue
+    fi
 
     echo "✦ Starting Vexena..."
     python bot.py &
@@ -35,5 +55,5 @@ while true; do
     done
 
     echo "Bot restart ho raha hai..."
-    sleep 3
+    sleep 5
 done
