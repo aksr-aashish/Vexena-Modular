@@ -8,6 +8,8 @@ from vexena.utils.helpers import get_gemini_api_key, get_gemini_model
 
 logger = logging.getLogger(__name__)
 
+_HTTP_CLIENT: httpx.AsyncClient | None = None
+
 _STOPWORDS = {
     "the", "and", "for", "you", "this", "that", "with", "from", "have", "your",
     "hai", "ko", "ke", "ka", "ki", "se", "me", "mein", "par", "aur", "nahi",
@@ -17,6 +19,23 @@ _STOPWORDS = {
 }
 
 _ALLOWED_VERDICTS = {"Likely Scam", "Likely Spam", "Uncertain", "Normal Chat"}
+
+
+def _get_http_client() -> httpx.AsyncClient:
+    global _HTTP_CLIENT
+    if _HTTP_CLIENT is None or _HTTP_CLIENT.is_closed:
+        _HTTP_CLIENT = httpx.AsyncClient(
+            timeout=15.0,
+            limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
+        )
+    return _HTTP_CLIENT
+
+
+async def close_http_client() -> None:
+    global _HTTP_CLIENT
+    if _HTTP_CLIENT is not None and not _HTTP_CLIENT.is_closed:
+        await _HTTP_CLIENT.aclose()
+    _HTTP_CLIENT = None
 
 
 def _clean_phrase(raw: str) -> str:
@@ -137,14 +156,18 @@ def _extract_response_text(body: dict) -> str:
 
 
 async def _post_gemini_json(url: str, api_key: str, payload: dict) -> tuple[int, dict | None]:
-    """Pehle httpx try karta hai; Termux DNS/ConnectError aane par curl fallback use karta hai."""
+    """Pehle shared httpx client try karta hai; Termux DNS/ConnectError aane par curl fallback use karta hai."""
     headers = {
         "x-goog-api-key": api_key,
         "Content-Type": "application/json",
     }
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        client = _get_http_client()
+        for attempt in range(2):
             resp = await client.post(url, headers=headers, json=payload)
+            if resp.status_code == 429 and attempt == 0:
+                await asyncio.sleep(1.5)
+                continue
             return resp.status_code, (resp.json() if resp.status_code == 200 else None)
     except httpx.HTTPError:
         proc = await asyncio.create_subprocess_exec(
@@ -192,7 +215,10 @@ async def review_spam_batch_with_gemini(texts: list[str]) -> list[dict]:
         payload = {"model": model, "input": prompt}
     else:
         url = f"https://{host}/v1beta/models/{model}:generateContent"
-        payload = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"}}
+        payload = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
+        }
 
     try:
         code, body = await _post_gemini_json(url, api_key, payload)
@@ -227,8 +253,8 @@ async def review_spam_with_gemini(text: str) -> dict:
         fallback["reason"] = "GEMINI_API_KEY set nahi hai (local extractor used)."
         return fallback
 
-    model = get_gemini_model().removeprefix("models/").split(":", 1)[0].strip() or "gemini-3.5-flash-lite"
-    host = "generativelanguage." + "googleapis" + ".com"
+    model = get_gemini_model().removeprefix("models/").split(":", 1)[0].strip() or "gemini-2.5-flash"
+    host = "generativelanguage.googleapis.com"
 
     prompt = (
         "You are a Telegram anti-spam moderator reviewing a user-reported message "
@@ -304,4 +330,3 @@ async def review_spam_with_gemini(text: str) -> dict:
         logger.warning("Gemini review failed: %s: %s", type(e).__name__, e)
         fallback["reason"] = f"Gemini error: {type(e).__name__} (local extractor used)."
         return fallback
-        
