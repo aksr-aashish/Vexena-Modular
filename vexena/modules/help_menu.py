@@ -38,22 +38,24 @@ def get_pm_start_keyboard(bot_username: str) -> InlineKeyboardMarkup:
     if bot_username:
         rows.append([
             InlineKeyboardButton(
-                "➕ Add to Group",
+                "➕ Add Vexena to Group",
                 url=f"https://t.me/{bot_username}?startgroup=true&admin={ADMIN_PERMS}",
             )
         ])
     rows.extend([
         [
-            InlineKeyboardButton("⚡ Core Deck", callback_data="deck_core"),
-            InlineKeyboardButton("🛡 Shield Deck", callback_data="deck_shield"),
-            InlineKeyboardButton("🧠 AI Deck", callback_data="deck_ai"),
+            InlineKeyboardButton("⚡ Core Ops Deck", callback_data="deck_core"),
+            InlineKeyboardButton("🛡 Shield & Trust", callback_data="deck_shield"),
         ],
         [
-            InlineKeyboardButton("🗺 All Cmds", callback_data="help_index"),
-            InlineKeyboardButton("🚀 Setup", callback_data="start_setup"),
-            InlineKeyboardButton("📊 Stats", callback_data="start_stats"),
+            InlineKeyboardButton("🧠 AI & Study Deck", callback_data="deck_ai"),
+            InlineKeyboardButton("🗺 All Commands", callback_data="help_index"),
         ],
-        [InlineKeyboardButton("✖️ Close", callback_data="help_close")],
+        [
+            InlineKeyboardButton("🚀 Quick Setup", callback_data="start_setup"),
+            InlineKeyboardButton("📊 System Stats", callback_data="start_stats"),
+        ],
+        [InlineKeyboardButton("✖️ Close Menu", callback_data="help_close")],
     ])
     return InlineKeyboardMarkup(rows)
 
@@ -61,72 +63,109 @@ def get_pm_start_keyboard(bot_username: str) -> InlineKeyboardMarkup:
 def get_group_start_keyboard(bot_username: str) -> InlineKeyboardMarkup:
     if bot_username:
         return InlineKeyboardMarkup([[
-            InlineKeyboardButton("💬 Command Deck (PM)", url=f"https://t.me/{bot_username}?start=help")
+            InlineKeyboardButton("💬 Open Command Deck (PM)", url=f"https://t.me/{bot_username}?start=help")
         ]])
-    return InlineKeyboardMarkup([[InlineKeyboardButton("🗺 All Cmds", callback_data="help_index")]])
+    return InlineKeyboardMarkup([[InlineKeyboardButton("🗺 All Commands", callback_data="help_index")]])
 
 
 def get_deck_keyboard(deck: str = "main", is_pm: bool = True) -> InlineKeyboardMarkup:
-    switcher = [
-        InlineKeyboardButton("⚡ Core", callback_data="deck_core"),
-        InlineKeyboardButton("🛡 Shield", callback_data="deck_shield"),
-        InlineKeyboardButton("🧠 AI", callback_data="deck_ai"),
+    deck_switch_rows = [
+        [
+            InlineKeyboardButton("⚡ Core Ops Deck", callback_data="deck_core"),
+            InlineKeyboardButton("🛡 Shield & Trust", callback_data="deck_shield"),
+        ],
+        [
+            InlineKeyboardButton("🧠 AI & Study Deck", callback_data="deck_ai"),
+            InlineKeyboardButton("🗺 All Commands", callback_data="help_index"),
+        ],
     ]
+
     if deck == "core":
         rows = [
             [
-                InlineKeyboardButton("🔨 Mod", callback_data="help_mod"),
-                InlineKeyboardButton("👑 Admin", callback_data="help_admin"),
-                InlineKeyboardButton("👋 Greet", callback_data="help_welcome"),
+                InlineKeyboardButton("🔨 Moderation", callback_data="help_mod"),
+                InlineKeyboardButton("👑 Admin Tools", callback_data="help_admin"),
             ],
             [
-                InlineKeyboardButton("📝 Notes", callback_data="help_notes"),
-                InlineKeyboardButton("🔒 Locks", callback_data="help_locks"),
-                InlineKeyboardButton("📋 Logs", callback_data="help_logs"),
+                InlineKeyboardButton("👋 Welcome & Bye", callback_data="help_welcome"),
+                InlineKeyboardButton("📝 Notes & Filters", callback_data="help_notes"),
             ],
-            [InlineKeyboardButton("🎲 Fun & Utility", callback_data="help_fun")],
+            [
+                InlineKeyboardButton("🔒 Rules & Locks", callback_data="help_locks"),
+                InlineKeyboardButton("📋 Logs & History", callback_data="help_logs"),
+            ],
+            [
+                InlineKeyboardButton("🎲 Fun & Utility", callback_data="help_fun"),
+                InlineKeyboardButton("🗺 All Commands", callback_data="help_index"),
+            ],
+            [
+                InlineKeyboardButton("🛡 Shield & Trust", callback_data="deck_shield"),
+                InlineKeyboardButton("🧠 AI & Study Deck", callback_data="deck_ai"),
+            ],
         ]
     elif deck == "shield":
         rows = [
             [
-                InlineKeyboardButton("🛡 Overview", callback_data="help_as_menu"),
-                InlineKeyboardButton("📜 Cmds", callback_data="help_as_cmds"),
-                InlineKeyboardButton("⚙️ Feats", callback_data="help_as_feat"),
+                InlineKeyboardButton("🛡 Anti-Spam Menu", callback_data="help_as_menu"),
+                InlineKeyboardButton("📜 AS Commands", callback_data="help_as_cmds"),
             ],
             [
-                InlineKeyboardButton("ℹ️ Limits", callback_data="help_as_lim"),
-                InlineKeyboardButton("🚫 Block", callback_data="help_blacklist"),
-                InlineKeyboardButton("✅ Approved", callback_data="help_approved"),
+                InlineKeyboardButton("⚙️ AS Features", callback_data="help_as_feat"),
+                InlineKeyboardButton("ℹ️ AS Limits", callback_data="help_as_lim"),
+            ],
+            [
+                InlineKeyboardButton("🚫 Group Blacklist", callback_data="help_blacklist"),
+                InlineKeyboardButton("✅ Approved Users", callback_data="help_approved"),
+            ],
+            [
+                InlineKeyboardButton("⚡ Core Ops Deck", callback_data="deck_core"),
+                InlineKeyboardButton("🧠 AI & Study Deck", callback_data="deck_ai"),
             ],
         ]
     elif deck == "ai":
         rows = [
             [
-                InlineKeyboardButton("🤖 AI Lock", callback_data="help_ai"),
-                InlineKeyboardButton("📝 Summary", callback_data="help_summary"),
-                InlineKeyboardButton("📚 Quiz", callback_data="help_quiz"),
+                InlineKeyboardButton("🤖 Group AI Lock", callback_data="help_ai"),
+                InlineKeyboardButton("📝 Chat Summary", callback_data="help_summary"),
+            ],
+            [
+                InlineKeyboardButton("📚 Study Quiz Polls", callback_data="help_quiz"),
+                InlineKeyboardButton("🗺 All Commands", callback_data="help_index"),
+            ],
+            [
+                InlineKeyboardButton("⚡ Core Ops Deck", callback_data="deck_core"),
+                InlineKeyboardButton("🛡 Shield & Trust", callback_data="deck_shield"),
             ],
         ]
     else:
-        rows = [switcher]
+        rows = list(deck_switch_rows)
 
-    if deck != "main":
-        rows.append(switcher)
-
-    footer = [InlineKeyboardButton("🗺 Index", callback_data="help_index")]
     if is_pm:
-        footer.append(InlineKeyboardButton("🏠 Home", callback_data="start_home"))
-    footer.append(InlineKeyboardButton("✖️ Close", callback_data="help_close"))
-    rows.append(footer)
+        rows.append([
+            InlineKeyboardButton("🏠 Home Deck", callback_data="start_home"),
+            InlineKeyboardButton("✖️ Close Menu", callback_data="help_close"),
+        ])
+    else:
+        rows.append([InlineKeyboardButton("✖️ Close Menu", callback_data="help_close")])
+
     return InlineKeyboardMarkup(rows)
 
 
 def _back_kb(deck: str, is_pm: bool) -> InlineKeyboardMarkup:
-    row = [InlineKeyboardButton("⬅️ Deck", callback_data=f"deck_{deck}")]
+    rows = [
+        [
+            InlineKeyboardButton("⬅️ Back to Deck", callback_data=f"deck_{deck}"),
+            InlineKeyboardButton("🗺 All Commands", callback_data="help_index"),
+        ]
+    ]
     if is_pm:
-        row.append(InlineKeyboardButton("🏠 Home", callback_data="start_home"))
-    row.append(InlineKeyboardButton("✖️ Close", callback_data="help_close"))
-    return InlineKeyboardMarkup([row])
+        rows.append([
+            InlineKeyboardButton("🏠 Home Deck", callback_data="start_home"),
+            InlineKeyboardButton("✖️ Close Menu", callback_data="help_close"),
+        ])
+    else:
+        rows.append([InlineKeyboardButton("✖️ Close Menu", callback_data="help_close")])
+    return InlineKeyboardMarkup(rows)
 
 
 def _deck_for_page(page_key: str) -> str:
@@ -176,7 +215,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         bot_username = context.bot.username or ""
         kb = (
             InlineKeyboardMarkup([[
-                InlineKeyboardButton("💬 Open Deck in PM", url=f"https://t.me/{bot_username}?start=help")
+                InlineKeyboardButton("💬 Open Command Deck (PM)", url=f"https://t.me/{bot_username}?start=help")
             ]])
             if bot_username
             else get_deck_keyboard("main", is_pm=False)
@@ -233,19 +272,19 @@ async def help_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if bot_username:
                 kb_rows.append([
                     InlineKeyboardButton(
-                        "➕ Add to Group",
+                        "➕ Add Vexena to Group",
                         url=f"https://t.me/{bot_username}?startgroup=true&admin={ADMIN_PERMS}",
                     )
                 ])
             kb_rows.append([
-                InlineKeyboardButton("⚡ Decks", callback_data="deck_core"),
-                InlineKeyboardButton("🏠 Home", callback_data="start_home"),
+                InlineKeyboardButton("⚡ Core Ops Deck", callback_data="deck_core"),
+                InlineKeyboardButton("🏠 Home Deck", callback_data="start_home"),
             ])
             await _render_message(query, setup_guide_text(), InlineKeyboardMarkup(kb_rows))
         elif data == "start_stats":
             kb = InlineKeyboardMarkup([[
-                InlineKeyboardButton("🔄 Refresh", callback_data="start_stats"),
-                InlineKeyboardButton("🏠 Home", callback_data="start_home"),
+                InlineKeyboardButton("🔄 Refresh Stats", callback_data="start_stats"),
+                InlineKeyboardButton("🏠 Home Deck", callback_data="start_home"),
             ]])
             await _render_message(query, get_system_stats(), kb)
         elif data.startswith("deck_"):
