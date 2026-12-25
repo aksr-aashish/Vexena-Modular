@@ -13,12 +13,12 @@ from vexena.db import repo
 from vexena.modules.users import resolve_target, send_target_error
 from vexena.modules.help_menu import (
     ADMIN_PERMS,
-    pm_start_text,
-    setup_guide_text,
-    get_pm_start_keyboard,
+    get_deck_keyboard,
     get_group_start_keyboard,
-    get_help_keyboard,
+    get_pm_start_keyboard,
+    send_pm_deck_photo,
 )
+from vexena.modules.help_texts import deck_header_text, pm_start_text, setup_guide_text
 
 BOT_START_TIME = time.time()
 MAX_REMIND_MINUTES = 10080  # 7 days
@@ -142,11 +142,10 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if chat.type == "private":
         deep = context.args[0].strip().lower() if context.args else ""
         if deep == "help":
-            await msg.reply_text(
-                "✦ <b>Vexena Help Menu</b>\nNeeche se category select kijiye:",
-                parse_mode="HTML",
-                reply_markup=get_help_keyboard(is_pm=True),
-            )
+            deck_text = deck_header_text("main")
+            deck_kb = get_deck_keyboard("main", is_pm=True)
+            if not await send_pm_deck_photo(msg, deck_text, deck_kb):
+                await msg.reply_text(deck_text, parse_mode="HTML", reply_markup=deck_kb)
             return
         if deep == "setup":
             kb = []
@@ -156,19 +155,18 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     url=f"https://t.me/{bot_username}?startgroup=true&admin={ADMIN_PERMS}",
                 )])
             kb.append([
-                InlineKeyboardButton("📚 Help Menu", callback_data="help_main"),
-                InlineKeyboardButton("⬅️ Home", callback_data="start_home"),
+                InlineKeyboardButton("⚡ Decks", callback_data="deck_core"),
+                InlineKeyboardButton("🏠 Home", callback_data="start_home"),
             ])
             await msg.reply_text(
                 setup_guide_text(), parse_mode="HTML", reply_markup=InlineKeyboardMarkup(kb)
             )
             return
 
-        await msg.reply_text(
-            pm_start_text(user_name, bot_name),
-            parse_mode="HTML",
-            reply_markup=get_pm_start_keyboard(bot_username),
-        )
+        home_text = pm_start_text(user_name, bot_name)
+        home_kb = get_pm_start_keyboard(bot_username)
+        if not await send_pm_deck_photo(msg, home_text, home_kb):
+            await msg.reply_text(home_text, parse_mode="HTML", reply_markup=home_kb)
     else:
         await msg.reply_text(
             f"👋 Hey <b>{escape(user_name)}</b>! Main <b>{escape(bot_name)}</b> hoon aur is group ke liye active hoon.",
