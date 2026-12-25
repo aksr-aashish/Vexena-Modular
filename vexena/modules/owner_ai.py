@@ -30,8 +30,9 @@ MENTION_RE = re.compile(r"\bvex+[ea]+n+a+\b", re.IGNORECASE)
 
 # Per-group AI lock cache (default False = OFF; 0 API calls until /ai on)
 AI_ENABLED_CACHE: dict[int, bool] = {}
+MODEL_OVERRIDE: str = ""
 
-BATCH_WINDOW_SECS = 2.0
+BATCH_WINDOW_SECS = 1.5
 MAX_BATCH_SIZE = 8
 _BATCH_QUEUE: deque[dict] = deque()
 _BATCH_WORKER_TASK: asyncio.Task | None = None
@@ -71,6 +72,11 @@ COMMAND_SPECS: dict[str, tuple[str, str]] = {
 _COMMAND_MAP_CACHE: dict[str, object] | None = None
 
 GLOBAL_ONLY_COMMANDS = {"rmspamword", "setglobaltrust", "resetglobaltrust"}
+
+
+def _active_model_name() -> str:
+    raw = MODEL_OVERRIDE or get_gemini_model()
+    return raw.removeprefix("models/").split(":", 1)[0].strip() or "gemini-2.5-flash"
 
 
 def _track_task(coro) -> asyncio.Task:
@@ -175,12 +181,12 @@ async def _run_real_command(
 async def _batch_call_gemini(items: list[dict]) -> list[dict]:
     api_key = get_gemini_api_key()
     if not api_key:
-        return [{"mode": "chat", "reply": "Haan bhai, bolo!"} for _ in items]
+        return [
+            {"mode": "chat", "reply": "GEMINI_API_KEY set nahi hai (.env / config.py check karo)."}
+            for _ in items
+        ]
 
-    model = (
-        get_gemini_model().removeprefix("models/").split(":", 1)[0].strip()
-        or "gemini-2.5-flash"
-    )
+    model = _active_model_name()
     host = "generativelanguage.googleapis.com"
     lines = []
     for idx, it in enumerate(items, 1):
@@ -204,19 +210,23 @@ async def _batch_call_gemini(items: list[dict]) -> list[dict]:
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {
                 "temperature": 0.2,
-                "maxOutputTokens": 450,
+                "maxOutputTokens": 900,
                 "responseMimeType": "application/json",
             },
         }
 
     try:
         code, body = await ai_review._post_gemini_json(url, api_key, payload)
-        parsed = (
-            ai_review._extract_json_block(ai_review._extract_response_text(body))
-            if code == 200 and body
-            else None
-        )
-        raw_items = (parsed or {}).get("items") or []
+        raw_text = ai_review._extract_response_text(body) if code == 200 and body else ""
+        parsed = ai_review._extract_json_block(raw_text) if raw_text else None
+        if code != 200 or not parsed:
+            err = ai_review.LAST_GEMINI_ERROR or f"HTTP {code}"
+            return [
+                {"mode": "chat", "reply": f"AI error ({err[:160]}). Direct cmd: /ai stats"}
+                for _ in items
+            ]
+
+        raw_items = parsed.get("items") or []
         out = []
         for i in range(len(items)):
             entry = (
@@ -228,12 +238,13 @@ async def _batch_call_gemini(items: list[dict]) -> list[dict]:
                 "mode": str(entry.get("mode") or "chat").strip().lower(),
                 "cmd": str(entry.get("cmd") or "").strip().lower().lstrip("/"),
                 "args": [str(a) for a in (entry.get("args") or []) if str(a).strip()][:6],
-                "reply": str(entry.get("reply") or "Haan, bolo!").strip()[:300],
+                "reply": str(entry.get("reply") or "Haan, bolo!").strip()[:350],
             })
         return out
-    except Exception:
+    except Exception as exc:
+        logger.warning("owner_ai batch error: %s", exc)
         return [
-            {"mode": "chat", "reply": "Thoda network issue hai, baad mein try karo."}
+            {"mode": "chat", "reply": f"AI call fail: {type(exc).__name__}"}
             for _ in items
         ]
 
@@ -339,12 +350,79 @@ async def group_ai_mention_watcher(update: Update, context: ContextTypes.DEFAULT
 
 
 async def ai_slash_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    global MODEL_OVERRIDE
     msg, chat, user = update.effective_message, update.effective_chat, update.effective_user
-    if not msg or not chat or chat.type == "private":
+    if not msg or not chat:
         return
+
     is_anon = is_anon_admin_message(update)
     staff_ok = bool(user and not is_anon and is_bot_staff(user.id))
-    admin_ok = is_anon or await is_admin(update)
+    admin_ok = is_anon or (chat.type != "private" and await is_admin(update))
+
+    args = [a.strip() for a in (context.args or []) if a.strip()]
+    if not args:
+        state = "ON" if (chat.type != "private" and is_ai_enabled(chat.id)) else "OFF"
+        key_ok = "SET ✅" if bool(get_gemini_api_key()) else "MISSING ❌"
+        await msg.reply_text(
+            f"🤖 <b>Group AI Status:</b> <code>{state}</code> (default OFF)\n"
+            f"• <b>Model:</b> <code>{escape(_active_model_name())}</code> · <b>Key:</b> <code>{key_ok}</code>\n"
+            "• Unlock / Lock: <code>/ai on</code> | <code>/ai off</code>\n"
+            "• Direct cmd: <code>/ai stats</code> | <code>/ai antispam on</code>\n"
+            "• Diagnostic: <code>/ai test</code> | <code>/ai model [name]</code>",
+            parse_mode="HTML",
+        )
+        return
+
+    sub = args[0].lower()
+
+    if sub == "model":
+        if len(args) == 1:
+            await msg.reply_text(f"🤖 Active AI Model: <code>{escape(_active_model_name())}</code>", parse_mode="HTML")
+            return
+        if not (staff_ok or admin_ok):
+            await msg.reply_text("⚠️ Sirf Admins/Staff model change kar sakte hain.", parse_mode="HTML")
+            return
+        MODEL_OVERRIDE = args[1].removeprefix("models/").strip()
+        await msg.reply_text(f"✅ Model updated: <code>{escape(_active_model_name())}</code>", parse_mode="HTML")
+        return
+
+    if sub == "test":
+        api_key = get_gemini_api_key()
+        if not api_key:
+            await msg.reply_text("❌ <code>GEMINI_API_KEY</code> set nahi hai.", parse_mode="HTML")
+            return
+        model = _active_model_name()
+        host = "generativelanguage.googleapis.com"
+        if api_key.startswith("AQ."):
+            url = f"https://{host}/v1beta/interactions"
+            payload = {"model": model, "input": "Reply with OK"}
+        else:
+            url = f"https://{host}/v1beta/models/{model}:generateContent"
+            payload = {
+                "contents": [{"parts": [{"text": "Reply with OK"}]}],
+                "generationConfig": {"temperature": 0, "maxOutputTokens": 20},
+            }
+        try:
+            code, body = await ai_review._post_gemini_json(url, api_key, payload)
+            out_txt = ai_review._extract_response_text(body) if code == 200 and body else ""
+            if code == 200:
+                await msg.reply_text(
+                    f"✅ <b>Gemini Test OK</b>\n• Model: <code>{escape(model)}</code>\n• Reply: <code>{escape(out_txt[:120] or 'empty')}</code>",
+                    parse_mode="HTML",
+                )
+            else:
+                await msg.reply_text(
+                    f"❌ <b>Gemini Test Failed</b> (HTTP <code>{code}</code>)\n• Detail: <code>{escape((ai_review.LAST_GEMINI_ERROR or 'unknown')[:260])}</code>",
+                    parse_mode="HTML",
+                )
+        except Exception as exc:
+            await msg.reply_text(f"❌ Gemini exception: <code>{escape(str(exc)[:240])}</code>", parse_mode="HTML")
+        return
+
+    if chat.type == "private":
+        await msg.reply_text("Group AI toggle/commands ke liye group mein <code>/ai</code> chalayein.", parse_mode="HTML")
+        return
+
     if not (staff_ok or admin_ok):
         await msg.reply_text(
             "⚠️ Sirf <b>Group Admins</b> yeh command use kar sakte hain.",
@@ -352,18 +430,6 @@ async def ai_slash_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    args = [a.strip() for a in (context.args or []) if a.strip()]
-    if not args:
-        state = "ON" if is_ai_enabled(chat.id) else "OFF"
-        await msg.reply_text(
-            f"🤖 <b>Group AI Status:</b> <code>{state}</code> (default OFF)\n"
-            "• Unlock / Lock: <code>/ai on</code> | <code>/ai off</code>\n"
-            "• Query: <code>/ai stats</code> ya group mein <code>Vexena kya haal hai?</code>",
-            parse_mode="HTML",
-        )
-        return
-
-    sub = args[0].lower()
     if sub in {"on", "off", "status"}:
         if sub == "on":
             set_ai_enabled(chat.id, True)
@@ -374,6 +440,18 @@ async def ai_slash_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:
             state = "ON" if is_ai_enabled(chat.id) else "OFF"
             await msg.reply_text(f"🤖 Group AI Status: <code>{state}</code>", parse_mode="HTML")
+        return
+
+    # Fast-path: direct allowed command via /ai <cmd> [args]
+    cmd_map = get_command_map()
+    if sub in cmd_map:
+        if sub in GLOBAL_ONLY_COMMANDS and not staff_ok:
+            await msg.reply_text(
+                "⚠️ Sirf <b>Bot Owner</b> ya <b>Bot Mods</b> yeh command use kar sakte hain.",
+                parse_mode="HTML",
+            )
+            return
+        await _run_real_command(update, context, sub, args[1:])
         return
 
     if not is_ai_enabled(chat.id):
@@ -393,7 +471,6 @@ async def ai_slash_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "is_staff": staff_ok,
     }])
     dec = decisions[0]
-    cmd_map = get_command_map()
     if dec["mode"] == "cmd" and dec["cmd"] in cmd_map:
         cmd = dec["cmd"]
         if cmd in GLOBAL_ONLY_COMMANDS and not staff_ok:
