@@ -35,8 +35,8 @@ def _get_int_list(key: str) -> list[int]:
 
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-POSTGRES_URL = os.getenv("POSTGRES_URL", "").strip()
-MONGO_URI = os.getenv("MONGO_URI", "").strip()
+POSTGRES_URL = os.getenv("POSTGRES_URL", "postgres://avnadmin:AVNS_rny804UXhX1Fs5bucTX@pg-42b0fff-workforaksr.l.aivencloud.com:24487/defaultdb?sslmode=require").strip()
+MONGO_URI = os.getenv("MONGO_URI", "mongodb+srv://aashish:aashish@jdmv.yrs1w.mongodb.net/?retryWrites=true&w=majority").strip()
 
 BOT_OWNER_ID = _get_int("BOT_OWNER_ID", 0)
 BOT_MOD_IDS = _get_int_list("BOT_MOD_IDS")
