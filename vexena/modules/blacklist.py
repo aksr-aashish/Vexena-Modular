@@ -18,6 +18,19 @@ from vexena.modules.approved import is_approved
 
 # In-memory Write-Through Cache: {chat_id: set[str]}
 BLACKLIST_CACHE: dict[int, set[str]] = defaultdict(set)
+# Compiled per-chat regex cache: {chat_id: re.Pattern | None}
+_BLACKLIST_PATTERNS: dict[int, re.Pattern | None] = {}
+
+
+def _rebuild_blacklist_pattern(chat_id: int) -> re.Pattern | None:
+    words = BLACKLIST_CACHE.get(chat_id)
+    if not words:
+        _BLACKLIST_PATTERNS.pop(chat_id, None)
+        return None
+    parts = [rf"(?<!\w){re.escape(w)}(?!\w)" for w in sorted(words, key=len, reverse=True)]
+    pat = re.compile("|".join(parts), re.IGNORECASE)
+    _BLACKLIST_PATTERNS[chat_id] = pat
+    return pat
 
 
 async def load_blacklist_cache():
@@ -25,10 +38,13 @@ async def load_blacklist_cache():
     try:
         rows = await repo.fetch_all_blacklists()
         BLACKLIST_CACHE.clear()
+        _BLACKLIST_PATTERNS.clear()
         total_words = 0
         for row in rows:
             if row["blacklist"]:
-                BLACKLIST_CACHE[row["chat_id"]] = set(row["blacklist"])
+                cid = row["chat_id"]
+                BLACKLIST_CACHE[cid] = set(row["blacklist"])
+                _rebuild_blacklist_pattern(cid)
                 total_words += len(row["blacklist"])
         print(
             f"✦ Blacklist Cache Loaded: {total_words} words across "
@@ -52,6 +68,7 @@ async def addblock_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     phrase = " ".join(context.args).strip().lower()
     BLACKLIST_CACHE[chat.id].add(phrase)
+    _rebuild_blacklist_pattern(chat.id)
     await repo.save_blacklist(chat.id, sorted(BLACKLIST_CACHE[chat.id]))
     asyncio.create_task(
         send_log(context.bot, chat, admin, "blacklist_add", None, f"Added: {phrase}")
@@ -83,6 +100,7 @@ async def rmblock_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     current.remove(phrase)
+    _rebuild_blacklist_pattern(chat.id)
     await repo.save_blacklist(chat.id, sorted(current))
     asyncio.create_task(
         send_log(context.bot, chat, admin, "blacklist_remove", None, f"Removed: {phrase}")
@@ -120,6 +138,7 @@ async def clearblacklist_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
 
     BLACKLIST_CACHE[chat.id].clear()
+    _BLACKLIST_PATTERNS.pop(chat.id, None)
     await repo.save_blacklist(chat.id, [])
     asyncio.create_task(
         send_log(context.bot, chat, admin, "blacklist_clear", None, "Cleared all blacklisted words")
@@ -142,12 +161,16 @@ async def blacklist_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not content:
         return
 
-    matched_word = next(
-        (phrase for phrase in words if re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", content)),
-        None,
-    )
-    if not matched_word:
+    pat = _BLACKLIST_PATTERNS.get(chat.id)
+    if pat is None:
+        pat = _rebuild_blacklist_pattern(chat.id)
+    if not pat:
         return
+
+    m = pat.search(content)
+    if not m:
+        return
+    matched_word = m.group(0)
 
     if is_anon_admin_message(update) or getattr(msg, "is_automatic_forward", False):
         return
