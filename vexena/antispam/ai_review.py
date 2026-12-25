@@ -9,6 +9,7 @@ from vexena.utils.helpers import get_gemini_api_key, get_gemini_model
 logger = logging.getLogger(__name__)
 
 _HTTP_CLIENT: httpx.AsyncClient | None = None
+LAST_GEMINI_ERROR: str = ""
 
 _STOPWORDS = {
     "the", "and", "for", "you", "this", "that", "with", "from", "have", "your",
@@ -25,7 +26,7 @@ def _get_http_client() -> httpx.AsyncClient:
     global _HTTP_CLIENT
     if _HTTP_CLIENT is None or _HTTP_CLIENT.is_closed:
         _HTTP_CLIENT = httpx.AsyncClient(
-            timeout=15.0,
+            timeout=30.0,
             limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
         )
     return _HTTP_CLIENT
@@ -112,6 +113,9 @@ def _extract_json_block(raw_text: str) -> dict | None:
 
 def _extract_response_text(body: dict) -> str:
     """Interactions API (steps/outputs) aur generateContent API dono se text nikalta hai."""
+    if not isinstance(body, dict):
+        return ""
+
     steps = body.get("steps")
     if isinstance(steps, list):
         chunks = []
@@ -154,6 +158,7 @@ def _extract_response_text(body: dict) -> str:
 
 async def _post_gemini_json(url: str, api_key: str, payload: dict) -> tuple[int, dict | None]:
     """Pehle shared httpx client try karta hai; Termux DNS/ConnectError aane par curl fallback use karta hai."""
+    global LAST_GEMINI_ERROR
     headers = {
         "x-goog-api-key": api_key,
         "Content-Type": "application/json",
@@ -165,10 +170,24 @@ async def _post_gemini_json(url: str, api_key: str, payload: dict) -> tuple[int,
             if resp.status_code == 429 and attempt == 0:
                 await asyncio.sleep(1.5)
                 continue
-            return resp.status_code, (resp.json() if resp.status_code == 200 else None)
-    except httpx.HTTPError:
+            try:
+                parsed_body = resp.json()
+            except ValueError:
+                parsed_body = {"error": {"message": resp.text[:300]}}
+            if resp.status_code != 200:
+                err_msg = ""
+                if isinstance(parsed_body, dict):
+                    err_obj = parsed_body.get("error")
+                    if isinstance(err_obj, dict):
+                        err_msg = str(err_obj.get("message") or "")
+                LAST_GEMINI_ERROR = f"HTTP {resp.status_code}: {err_msg or resp.text[:180]}"
+                logger.warning("Gemini API %s (%s)", LAST_GEMINI_ERROR, url.split("?")[0])
+            else:
+                LAST_GEMINI_ERROR = ""
+            return resp.status_code, (parsed_body if isinstance(parsed_body, dict) else None)
+    except httpx.HTTPError as http_err:
         proc = await asyncio.create_subprocess_exec(
-            "curl", "-sS", "-m", "15",
+            "curl", "-sS", "-m", "30",
             "-w", "\n%{http_code}",
             "-H", f"x-goog-api-key: {api_key}",
             "-H", "Content-Type: application/json",
@@ -179,11 +198,27 @@ async def _post_gemini_json(url: str, api_key: str, payload: dict) -> tuple[int,
         )
         stdout, stderr = await proc.communicate()
         if proc.returncode != 0:
-            raise RuntimeError(stderr.decode("utf-8", errors="ignore").strip() or f"curl exit {proc.returncode}")
+            err_txt = stderr.decode("utf-8", errors="ignore").strip() or f"curl exit {proc.returncode}"
+            LAST_GEMINI_ERROR = f"httpx={type(http_err).__name__}; curl={err_txt[:180]}"
+            raise RuntimeError(LAST_GEMINI_ERROR)
         out = stdout.decode("utf-8", errors="ignore").rsplit("\n", 1)
         body_str = out[0].strip() if len(out) == 2 else ""
         code = int(out[1].strip()) if len(out) == 2 and out[1].strip().isdigit() else 0
-        return code, (json.loads(body_str) if code == 200 and body_str else None)
+        parsed_curl = None
+        if body_str:
+            try:
+                parsed_curl = json.loads(body_str)
+            except ValueError:
+                parsed_curl = {"error": {"message": body_str[:200]}}
+        if code != 200:
+            err_msg = ""
+            if isinstance(parsed_curl, dict) and isinstance(parsed_curl.get("error"), dict):
+                err_msg = str(parsed_curl["error"].get("message") or "")
+            LAST_GEMINI_ERROR = f"curl HTTP {code}: {err_msg or body_str[:180]}"
+            logger.warning("Gemini curl %s", LAST_GEMINI_ERROR)
+        else:
+            LAST_GEMINI_ERROR = ""
+        return code, (parsed_curl if isinstance(parsed_curl, dict) else None)
 
 
 async def review_spam_batch_with_gemini(texts: list[str]) -> list[dict]:
@@ -214,7 +249,7 @@ async def review_spam_batch_with_gemini(texts: list[str]) -> list[dict]:
         url = f"https://{host}/v1beta/models/{model}:generateContent"
         payload = {
             "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
+            "generationConfig": {"temperature": 0.1, "maxOutputTokens": 600, "responseMimeType": "application/json"},
         }
 
     try:
@@ -281,7 +316,7 @@ async def review_spam_with_gemini(text: str) -> dict:
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {
                 "temperature": 0.1,
-                "maxOutputTokens": 200,
+                "maxOutputTokens": 300,
                 "responseMimeType": "application/json",
             },
         }
@@ -290,7 +325,7 @@ async def review_spam_with_gemini(text: str) -> dict:
         status_code, body = await _post_gemini_json(url, api_key, payload)
         if status_code != 200 or not isinstance(body, dict):
             logger.warning("Gemini review HTTP %s", status_code)
-            fallback["reason"] = f"Gemini HTTP {status_code} (local extractor used)."
+            fallback["reason"] = LAST_GEMINI_ERROR[:115] or f"Gemini HTTP {status_code} (local extractor used)."
             return fallback
 
         raw_out = _extract_response_text(body)
