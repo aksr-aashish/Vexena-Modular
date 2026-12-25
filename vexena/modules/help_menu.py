@@ -16,20 +16,21 @@ from vexena.modules.help_texts import (
     setup_guide_text,
 )
 
-DEFAULT_BANNER_PATH = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
-    "assets",
-    "vexena_banner.png",
-)
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DEFAULT_BANNER_PATH = os.path.join(REPO_ROOT, "vexena", "assets", "vexena_banner.png")
 
 
 def _get_pm_banner_source() -> str | None:
     env_url = (os.getenv("PM_BANNER_URL") or "").strip()
     if env_url:
         return env_url
-    env_path = (os.getenv("PM_BANNER_PATH") or DEFAULT_BANNER_PATH).strip()
+
+    env_path = (os.getenv("PM_BANNER_PATH") or "").strip()
     if env_path and os.path.isfile(env_path):
         return env_path
+
+    if os.path.isfile(DEFAULT_BANNER_PATH):
+        return DEFAULT_BANNER_PATH
     return None
 
 
