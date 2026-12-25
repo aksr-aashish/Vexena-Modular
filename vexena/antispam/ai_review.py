@@ -97,26 +97,26 @@ def _extract_json_block(raw_text: str) -> dict | None:
         data = json.loads(s)
         return data if isinstance(data, dict) else None
     except json.JSONDecodeError:
-        match = re.search(r"\{.*\}", s, flags=re.DOTALL)
-        if not match:
-            return None
-        try:
-            data = json.loads(match.group(0))
-            return data if isinstance(data, dict) else None
-        except json.JSONDecodeError:
-            return None
+        decoder = json.JSONDecoder()
+        for idx, ch in enumerate(s):
+            if ch != "{":
+                continue
+            try:
+                data, _ = decoder.raw_decode(s[idx:])
+                if isinstance(data, dict):
+                    return data
+            except json.JSONDecodeError:
+                continue
+        return None
 
 
 def _extract_response_text(body: dict) -> str:
     """Interactions API (steps/outputs) aur generateContent API dono se text nikalta hai."""
-    # 1. Interactions API v1beta: {"steps": [{"type": "model_output", "content": [{"text": "..."}]}]}
     steps = body.get("steps")
     if isinstance(steps, list):
         chunks = []
         for step in steps:
-            if not isinstance(step, dict):
-                continue
-            if step.get("type") == "thought":
+            if not isinstance(step, dict) or step.get("type") == "thought":
                 continue
             content = step.get("content")
             if isinstance(content, list):
@@ -128,7 +128,6 @@ def _extract_response_text(body: dict) -> str:
         if chunks:
             return "".join(chunks).strip()
 
-    # 2. Interactions API alternate: {"outputs": [{"type": "text", "text": "..."}]}
     outputs = body.get("outputs")
     if isinstance(outputs, list):
         chunks = []
@@ -141,14 +140,12 @@ def _extract_response_text(body: dict) -> str:
         if chunks:
             return "".join(chunks).strip()
 
-    # 3. Standard generateContent API: {"candidates": [...]}
     candidates = body.get("candidates") or []
     parts = (((candidates[0] if candidates else {}).get("content") or {}).get("parts")) or []
     raw_out = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict)).strip()
     if raw_out:
         return raw_out
 
-    # 4. Direct fallback
     for key in ("text", "output"):
         if isinstance(body.get(key), str):
             return body[key].strip()
