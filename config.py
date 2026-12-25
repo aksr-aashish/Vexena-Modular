@@ -1,10 +1,5 @@
-# Vexena Bot Configuration (Direct Mode — Abhi ke liye)
-
-
-#BOT_TOKEN = "9070902138:AAFK4tsdRQSp0HMIvtuiN07O2Ei-U05f6lM"
-
-
 import os
+import re
 from pathlib import Path
 
 # Local .env file auto-load (bina kisi extra library ke)
@@ -17,30 +12,31 @@ if _ENV_PATH.exists():
         _k, _v = _line.split("=", 1)
         os.environ.setdefault(_k.strip(), _v.strip().strip('"').strip("'"))
 
+_INT_RE = re.compile(r"^-?\d+$")
+
 
 def _get_int(key: str, default: int = 0) -> int:
-    try:
-        return int(os.getenv(key, str(default)).strip())
-    except ValueError:
+    raw = os.getenv(key, "").strip()
+    if not raw or not _INT_RE.match(raw):
         return default
+    return int(raw)
 
 
 def _get_int_list(key: str) -> list[int]:
     raw = os.getenv(key, "").strip()
     if not raw:
         return []
-    out = []
+    out: list[int] = []
     for item in raw.split(","):
-        item = item.strip()
-        if item.lstrip("-").isdigit():
-            out.append(int(item))
+        token = item.strip()
+        if token and _INT_RE.match(token):
+            out.append(int(token))
     return out
 
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-POSTGRES_URL = os.getenv("POSTGRES_URL", "postgres://avnadmin:AVNS_rny804UXhX1Fs5bucTX@pg-42b0fff-workforaksr.l.aivencloud.com:24487/defaultdb?sslmode=require").strip()
-MONGO_URI = os.getenv("MONGO_URI", "mongodb+srv://aashish:aashish"
-    "@jdmv.yrs1w.mongodb.net/?retryWrites=true&w=majority").strip()
+POSTGRES_URL = os.getenv("POSTGRES_URL", "").strip()
+MONGO_URI = os.getenv("MONGO_URI", "").strip()
 
 BOT_OWNER_ID = _get_int("BOT_OWNER_ID", 0)
 BOT_MOD_IDS = _get_int_list("BOT_MOD_IDS")
