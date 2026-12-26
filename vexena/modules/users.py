@@ -1,15 +1,35 @@
 import asyncio
+import logging
+from collections import OrderedDict
 from html import escape
 from telegram import Update, User
 from telegram.ext import Application, MessageHandler, ContextTypes, filters
 from vexena.db import repo
 from vexena.utils.helpers import ANON_ADMIN_ID, CHANNEL_BOT_ID, TELEGRAM_SERVICE_ID
 
+logger = logging.getLogger(__name__)
+
 IGNORED_USER_IDS = {ANON_ADMIN_ID, CHANNEL_BOT_ID, TELEGRAM_SERVICE_ID}
 MAX_SEEN_USERS = 5000
 
 # {user_id: (username_lower, first_name)}
-SEEN_USERS: dict[int, tuple[str, str]] = {}
+SEEN_USERS: OrderedDict[int, tuple[str, str]] = OrderedDict()
+_USER_TASKS: set[asyncio.Task] = set()
+
+
+def _track_user_task(coro) -> asyncio.Task:
+    task = asyncio.create_task(coro)
+    _USER_TASKS.add(task)
+
+    def _on_done(t: asyncio.Task):
+        _USER_TASKS.discard(t)
+        if not t.cancelled():
+            exc = t.exception()
+            if exc:
+                logger.warning("users bg task failed: %s", exc)
+
+    task.add_done_callback(_on_done)
+    return task
 
 
 def _save_user(user: User):
@@ -18,12 +38,17 @@ def _save_user(user: User):
     uname = (user.username or "").lower()
     fname = user.first_name or ""
     state = (uname, fname)
+
     if SEEN_USERS.get(user.id) == state:
+        SEEN_USERS.move_to_end(user.id)
         return
-    if len(SEEN_USERS) >= MAX_SEEN_USERS:
-        SEEN_USERS.clear()
+
     SEEN_USERS[user.id] = state
-    asyncio.create_task(repo.upsert_user(user.id, uname, fname))
+    SEEN_USERS.move_to_end(user.id)
+    while len(SEEN_USERS) > MAX_SEEN_USERS:
+        SEEN_USERS.popitem(last=False)
+
+    _track_user_task(repo.upsert_user(user.id, uname, fname))
 
 
 async def track_users(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -33,6 +58,10 @@ async def track_users(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     msg = update.effective_message
+    txt = (msg.text or "") if msg else ""
+    if txt.startswith(("/start", "/help")):
+        return
+
     if update.effective_user:
         if not (msg and msg.sender_chat and msg.sender_chat.id == chat.id):
             _save_user(update.effective_user)
@@ -125,7 +154,7 @@ def display_target(target_id: int, label: str) -> str:
 def register_handlers(app: Application):
     app.add_handler(
         MessageHandler(
-            (filters.ChatType.GROUPS | filters.ChatType.PRIVATE) & filters.ALL,
+            (filters.ChatType.GROUPS | filters.ChatType.PRIVATE) & ~filters.COMMAND,
             track_users,
         ),
         group=-1,
