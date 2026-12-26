@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 import unicodedata
 import httpx
 from vexena.utils.helpers import get_gemini_api_key, get_gemini_model
@@ -10,6 +11,8 @@ logger = logging.getLogger(__name__)
 
 _HTTP_CLIENT: httpx.AsyncClient | None = None
 LAST_GEMINI_ERROR: str = ""
+_DNS_BACKOFF_UNTIL: float = 0.0
+DNS_BACKOFF_SECS: float = 30.0
 
 _STOPWORDS = {
     "the", "and", "for", "you", "this", "that", "with", "from", "have", "your",
@@ -22,11 +25,30 @@ _STOPWORDS = {
 _ALLOWED_VERDICTS = {"Likely Scam", "Likely Spam", "Uncertain", "Normal Chat"}
 
 
+def get_dns_backoff_remaining() -> float:
+    return max(0.0, _DNS_BACKOFF_UNTIL - time.monotonic())
+
+
+def _is_dns_error(err_text: str) -> bool:
+    low = (err_text or "").lower()
+    return any(
+        token in low
+        for token in (
+            "gaierror",
+            "no address associated with hostname",
+            "name or service not known",
+            "temporary failure in name resolution",
+            "nodename nor servname provided",
+            "could not resolve host",
+        )
+    )
+
+
 def _get_http_client() -> httpx.AsyncClient:
     global _HTTP_CLIENT
     if _HTTP_CLIENT is None or _HTTP_CLIENT.is_closed:
         _HTTP_CLIENT = httpx.AsyncClient(
-            timeout=30.0,
+            timeout=httpx.Timeout(connect=8.0, read=25.0, write=15.0, pool=8.0),
             limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
         )
     return _HTTP_CLIENT
@@ -158,7 +180,14 @@ def _extract_response_text(body: dict) -> str:
 
 async def _post_gemini_json(url: str, api_key: str, payload: dict) -> tuple[int, dict | None]:
     """Pehle shared httpx client try karta hai; Termux DNS/ConnectError aane par curl fallback use karta hai."""
-    global LAST_GEMINI_ERROR
+    global LAST_GEMINI_ERROR, _DNS_BACKOFF_UNTIL
+
+    now = time.monotonic()
+    if now < _DNS_BACKOFF_UNTIL:
+        left = int(_DNS_BACKOFF_UNTIL - now) + 1
+        LAST_GEMINI_ERROR = f"DNS backoff active ({left}s left)"
+        return 503, None
+
     headers = {
         "x-goog-api-key": api_key,
         "Content-Type": "application/json",
@@ -186,8 +215,9 @@ async def _post_gemini_json(url: str, api_key: str, payload: dict) -> tuple[int,
                 LAST_GEMINI_ERROR = ""
             return resp.status_code, (parsed_body if isinstance(parsed_body, dict) else None)
     except httpx.HTTPError as http_err:
+        http_err_str = f"{type(http_err).__name__}: {http_err}"
         proc = await asyncio.create_subprocess_exec(
-            "curl", "-sS", "-m", "30",
+            "curl", "-sS", "--connect-timeout", "8", "-m", "15",
             "-w", "\n%{http_code}",
             "-H", f"x-goog-api-key: {api_key}",
             "-H", "Content-Type: application/json",
@@ -199,7 +229,10 @@ async def _post_gemini_json(url: str, api_key: str, payload: dict) -> tuple[int,
         stdout, stderr = await proc.communicate()
         if proc.returncode != 0:
             err_txt = stderr.decode("utf-8", errors="ignore").strip() or f"curl exit {proc.returncode}"
-            LAST_GEMINI_ERROR = f"httpx={type(http_err).__name__}; curl={err_txt[:180]}"
+            combined = f"httpx={http_err_str[:120]}; curl={err_txt[:140]}"
+            if _is_dns_error(combined):
+                _DNS_BACKOFF_UNTIL = time.monotonic() + DNS_BACKOFF_SECS
+            LAST_GEMINI_ERROR = combined
             raise RuntimeError(LAST_GEMINI_ERROR)
         out = stdout.decode("utf-8", errors="ignore").rsplit("\n", 1)
         body_str = out[0].strip() if len(out) == 2 else ""
