@@ -5,6 +5,7 @@ from telegram.error import TelegramError
 from telegram.ext import Application, CommandHandler, ContextTypes
 from vexena.utils.helpers import (
     is_group_admin,
+    invalidate_admin_cache,
     ANON_ADMIN_ID,
     CHANNEL_BOT_ID,
     TELEGRAM_SERVICE_ID,
@@ -60,8 +61,9 @@ async def promote_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             except TelegramError:
                 title_failed = True
 
-        # AntiSpam ka 5-min admin cache turant refresh karo
+        # AntiSpam + helpers admin caches turant refresh karo
         ADMIN_CACHE.pop(chat.id, None)
+        invalidate_admin_cache(chat.id, target_id)
 
         asyncio.create_task(
             send_log(context.bot, chat, admin, "promote", target_obj or target_id, title or "Admin")
@@ -119,8 +121,9 @@ async def demote_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             can_invite_users=False,
             can_pin_messages=False,
         )
-        # AntiSpam ka 5-min admin cache turant refresh karo
+        # AntiSpam + helpers admin caches turant refresh karo
         ADMIN_CACHE.pop(chat.id, None)
+        invalidate_admin_cache(chat.id, target_id)
 
         asyncio.create_task(send_log(context.bot, chat, admin, "demote", target_obj or target_id))
         await msg.reply_text(
