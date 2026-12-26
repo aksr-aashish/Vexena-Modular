@@ -1,5 +1,6 @@
 import asyncio
 import re
+import time
 import config
 from telegram import Update, User, ChatPermissions
 from telegram.error import TelegramError
@@ -10,6 +11,19 @@ CHANNEL_BOT_ID = 136817688
 TELEGRAM_SERVICE_ID = 777000
 
 _DURATION_RE = re.compile(r"^([1-9][0-9]*)([mhd]?)$", re.IGNORECASE)
+_ADMIN_CACHE: dict[tuple[int, int], tuple[float, bool, bool]] = {}
+_ADMIN_CACHE_TTL = 90.0
+
+
+def invalidate_admin_cache(chat_id: int | None = None, user_id: int | None = None) -> None:
+    if chat_id is None:
+        _ADMIN_CACHE.clear()
+        return
+    if user_id is not None:
+        _ADMIN_CACHE.pop((chat_id, user_id), None)
+        return
+    for key in [k for k in _ADMIN_CACHE if k[0] == chat_id]:
+        _ADMIN_CACHE.pop(key, None)
 
 
 def get_bot_owner_id() -> int:
@@ -77,26 +91,36 @@ def is_anon_admin_message(update: Update) -> bool:
     return bool(chat and msg and msg.sender_chat and msg.sender_chat.id == chat.id)
 
 
-async def is_admin(update: Update) -> bool:
-    """Check karta hai ki user group admin ya owner hai ya nahi."""
-    if not update.effective_chat or not update.effective_user:
-        return False
+async def _get_member_flags(update: Update) -> tuple[bool, bool]:
+    chat = update.effective_chat
+    user = update.effective_user
+    if not chat or not user:
+        return False, False
+    key = (chat.id, user.id)
+    now = time.monotonic()
+    cached = _ADMIN_CACHE.get(key)
+    if cached and (now - cached[0]) < _ADMIN_CACHE_TTL:
+        return cached[1], cached[2]
     try:
-        member = await update.effective_chat.get_member(update.effective_user.id)
-        return member.status in ("administrator", "creator")
+        member = await chat.get_member(user.id)
+        is_creator = member.status == "creator"
+        is_adm = member.status in ("administrator", "creator")
+        _ADMIN_CACHE[key] = (now, is_adm, is_creator)
+        return is_adm, is_creator
     except TelegramError:
-        return False
+        return False, False
+
+
+async def is_admin(update: Update) -> bool:
+    """Check karta hai ki user group admin ya owner hai ya nahi (TTL cached)."""
+    is_adm, _ = await _get_member_flags(update)
+    return is_adm
 
 
 async def is_owner(update: Update) -> bool:
-    """Check karta hai ki user group ka owner (creator) hai ya nahi."""
-    if not update.effective_chat or not update.effective_user:
-        return False
-    try:
-        member = await update.effective_chat.get_member(update.effective_user.id)
-        return member.status == "creator"
-    except TelegramError:
-        return False
+    """Check karta hai ki user group ka owner (creator) hai ya nahi (TTL cached)."""
+    _, is_creator = await _get_member_flags(update)
+    return is_creator
 
 
 async def is_group_admin(update: Update) -> bool:
