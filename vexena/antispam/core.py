@@ -5,6 +5,10 @@ from vexena.antispam.filters import (
     STOPWORDS,
     LINK_PATTERN,
     EMOJI_PATTERN,
+    SHORT_DUP_LEN,
+    SHORT_DUP_LIMIT,
+    MEDIUM_DUP_LIMIT,
+    LONG_DUP_LIMIT,
     SPAM_FILE,
     LEARNED_SPAM_SETS,
     SCAM_KEYWORDS,
@@ -12,6 +16,9 @@ from vexena.antispam.filters import (
     compile_kw_pattern,
     normalize_text,
     normalize_dup_text,
+    match_severe_abuse,
+    get_dup_limit,
+    is_suspicious_for_ai,
     match_spam_keyword,
     load_spam_keywords,
     reload_keywords,
@@ -73,6 +80,14 @@ FLOOD_TRACKER: dict[tuple[int, int], deque] = defaultdict(lambda: deque(maxlen=6
 FLOOD_LIMIT, FLOOD_WINDOW = 5, 5.0
 DUP_TRACKER: dict[tuple[int, int], dict] = {}
 DUP_LIMIT, MAX_TRACKER_SIZE = 3, 2000
+
+# 24h severe abuse warning tracker: {(chat_id, user_id): expires_at_ts}
+ABUSE_WARN_UNTIL: dict[tuple[int, int], float] = {}
+ABUSE_WARN_WINDOW_SECS = 24 * 3600
+
+# Anonymous admin identity warning tracker: {chat_id: expires_at_ts}
+ANON_WARN_UNTIL: dict[int, float] = {}
+ANON_WARN_WINDOW_SECS = 24 * 3600
 
 JOIN_TRACKER: dict[int, deque] = defaultdict(lambda: deque(maxlen=8))
 RAID_JOIN_LIMIT, RAID_WINDOW, RAID_COOLDOWN_SECS = 5, 10.0, 300
