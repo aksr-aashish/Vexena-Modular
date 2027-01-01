@@ -76,7 +76,7 @@ from vexena.antispam.alerts import (
 ANTISPAM_ENABLED: dict[int, bool] = {}
 WHITELIST: dict[int, set[str]] = defaultdict(set)
 
-FLOOD_TRACKER: dict[tuple[int, int], deque] = defaultdict(lambda: deque(maxlen=6))
+FLOOD_TRACKER: dict[tuple[int, int], deque] = defaultdict(lambda: deque(maxlen=15))
 FLOOD_LIMIT, FLOOD_WINDOW = 5, 5.0
 DUP_TRACKER: dict[tuple[int, int], dict] = {}
 DUP_LIMIT, MAX_TRACKER_SIZE = 3, 2000
