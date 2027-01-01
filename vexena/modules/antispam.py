@@ -271,6 +271,7 @@ def register_handlers(app: Application):
     app.add_handler(CommandHandler("spamwords", spamwords_cmd))
     app.add_handler(CommandHandler("rmspamword", rmspamword_cmd))
     app.add_handler(CallbackQueryHandler(watchers.raid_permission_callback, pattern="^raid_"))
+    app.add_handler(CallbackQueryHandler(watchers.anon_verify_callback, pattern="^anonver_"))
     app.add_handler(CallbackQueryHandler(watchers.watchlist_callback, pattern="^wl_"))
     app.add_handler(CallbackQueryHandler(watchers.reportspam_group_callback, pattern="^srgrp_"))
     app.add_handler(CallbackQueryHandler(watchers.spam_review_callback, pattern="^srev_"))
