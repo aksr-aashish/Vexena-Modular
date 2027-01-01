@@ -126,6 +126,14 @@ async def create_spam_report(doc: dict) -> str:
         return "duplicate"
 
 
+async def delete_spam_report(report_id: str) -> bool:
+    """Owner Log Group mein send fail hone par report rollback karta hai taaki retry ho sake."""
+    if mongo_mod.mongo_db is None:
+        return False
+    res = await mongo_mod.mongo_db.pending_spam_reports.delete_one({"report_id": report_id})
+    return res.deleted_count > 0
+
+
 async def update_spam_report_review(report_id: str, fields: dict) -> bool:
     if mongo_mod.mongo_db is None or not fields:
         return False
