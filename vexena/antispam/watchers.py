@@ -8,7 +8,7 @@ from telegram.ext import ContextTypes, ApplicationHandlerStop
 from vexena.db import repo
 from vexena.modules.logs import send_log
 from vexena.modules.approved import is_approved
-from vexena.antispam import core
+from vexena.antispam import ai_review, core
 from vexena.utils.helpers import (
     ANON_ADMIN_ID,
     CHANNEL_BOT_ID,
@@ -119,6 +119,28 @@ async def raid_permission_callback(update: Update, context: ContextTypes.DEFAULT
             "Load kam rakhne ke liye agle <b>5 minute</b> tak join-scanning band rahegi.",
             parse_mode="HTML",
         )
+
+
+async def anon_verify_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Anonymous Admin jab 'Confirm Identity' dabata hai to uski real ID check hoti hai."""
+    query = update.callback_query
+    if not query or not query.message or not query.data:
+        return
+    user, chat = query.from_user, query.message.chat
+    try:
+        member = await chat.get_member(user.id)
+        if member.status in ("administrator", "creator") or is_bot_staff(user.id):
+            core.ANON_WARN_UNTIL.pop(chat.id, None)
+            await query.answer("Identity confirmed! Warning reset ho gayi.", show_alert=True)
+            await query.edit_message_text(
+                f"✅ Anonymous Admin identity confirmed by <b>{escape(user.first_name or 'Admin')}</b>. "
+                "Warning reset kar di gayi.",
+                parse_mode="HTML",
+            )
+            return
+    except TelegramError:
+        pass
+    await query.answer("Sirf Group Admin/Owner ya Bot Staff hi verify kar sakte hain!", show_alert=True)
 
 
 async def _handle_group_mod_callback(update: Update, context: ContextTypes.DEFAULT_TYPE, is_watchlist: bool):
@@ -337,29 +359,31 @@ async def spam_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not user and not msg.sender_chat:
         return
 
-    # Anonymous Admin, linked channel auto-forwards, aur Telegram system bypass
-    if is_anon_admin_message(update) or getattr(msg, "is_automatic_forward", False):
+    # Linked channel auto-forwards aur Telegram system bypass
+    if getattr(msg, "is_automatic_forward", False):
         return
     if user and (user.id == context.bot.id or user.id == TELEGRAM_SERVICE_ID):
         return
 
+    is_anon = is_anon_admin_message(update)
     is_channel_sender = bool(msg.sender_chat and msg.sender_chat.id != chat.id)
-    if not is_channel_sender and user:
-        if is_approved(chat.id, user.id):
+
+    if not is_anon and not is_channel_sender and user:
+        if is_bot_staff(user.id) or is_approved(chat.id, user.id):
             return
         admin_ids, _ = await core.get_cached_admins(chat)
         if user.id in admin_ids:
             return
 
     now = time.time()
-    if now < core.RAID_LOCK_UNTIL.get(chat.id, 0):
+    if not is_anon and now < core.RAID_LOCK_UNTIL.get(chat.id, 0):
         try:
             await msg.delete()
             raise ApplicationHandlerStop
         except TelegramError:
             return
 
-    actor_id = msg.sender_chat.id if is_channel_sender else user.id
+    actor_id = chat.id if is_anon else (msg.sender_chat.id if is_channel_sender else user.id)
     key = (chat.id, actor_id)
 
     if len(core.FLOOD_TRACKER) > core.MAX_TRACKER_SIZE:
@@ -367,73 +391,71 @@ async def spam_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if len(core.DUP_TRACKER) > core.MAX_TRACKER_SIZE:
         core.DUP_TRACKER.clear()
 
-    async def _penalize(penalty: int, reason: str):
+    async def _handle_anon_violation(reason: str):
+        warned_until = core.ANON_WARN_UNTIL.get(chat.id, 0.0)
+        if warned_until > now:
+            try:
+                await msg.delete()
+            except TelegramError:
+                pass
+            asyncio.create_task(
+                send_log(context.bot, chat, core.SYSTEM_ACTOR, "antispam_anon_delete", None, reason)
+            )
+        else:
+            core.ANON_WARN_UNTIL[chat.id] = now + core.ANON_WARN_WINDOW_SECS
+            kb = InlineKeyboardMarkup([[
+                InlineKeyboardButton("✅ Confirm Identity", callback_data=f"anonver_{chat.id}")
+            ]])
+            try:
+                await msg.reply_text(
+                    f"⚠️ <b>Anonymous Admin Warning</b>\n"
+                    f"Reason: <i>{escape(reason)}</i>\n\n"
+                    "Kripya neeche button daba kar apni identity confirm karein. "
+                    "Bina identity bataye agla violation wala message seedha delete kar diya jaayega.",
+                    parse_mode="HTML",
+                    reply_markup=kb,
+                )
+            except TelegramError:
+                pass
+        raise ApplicationHandlerStop
+
+    async def _penalize_spam(penalty: int, reason: str):
+        if is_anon:
+            await _handle_anon_violation(reason)
         if is_channel_sender:
             await core.delete_channel_spam(context.bot, chat, msg, reason)
         else:
             await core.apply_penalty(context.bot, chat, user, msg, key, penalty, reason)
         raise ApplicationHandlerStop
 
-    # 1. Flood Check
-    history = core.FLOOD_TRACKER[key]
-    history.append(now)
-    if len(history) >= core.FLOOD_LIMIT and (now - history[0]) <= core.FLOOD_WINDOW:
-        history.clear()
-        await _penalize(3, "flooding")
+    async def _handle_abuse(reason: str):
+        if is_anon:
+            await _handle_anon_violation(reason)
+        if is_channel_sender:
+            await core.delete_channel_spam(context.bot, chat, msg, reason)
+            raise ApplicationHandlerStop
 
-    text = (msg.text or msg.caption or "").strip()
-    if not text:
-        return
-
-    sample_text = text[:500]
-    kw_text = text[:2000]
-    clean_text = core.normalize_text(sample_text)
-    dup_text = core.normalize_dup_text(sample_text)
-    wl = core.WHITELIST.get(chat.id)
-
-    # 2. Link Check
-    if core.has_unwhitelisted_link(msg, clean_text, wl):
-        await _penalize(2, "unauthorized/hidden link")
-
-    # 3. Unicode-Safe Duplicate Check
-    if dup_text:
-        dup = core.DUP_TRACKER.get(key)
-        if dup and dup["text"] == dup_text:
-            dup["count"] += 1
-            if dup["count"] >= core.DUP_LIMIT:
-                await _penalize(2, "duplicate spam")
+        warn_until = core.ABUSE_WARN_UNTIL.get(key, 0.0)
+        if warn_until > now:
+            # Repeat within 24h -> delete + -1 global trust penalty
+            await core.apply_penalty(context.bot, chat, user, msg, key, 1, f"{reason} (repeat)")
         else:
-            core.DUP_TRACKER[key] = {"text": dup_text, "count": 1}
-
-    # 4. Caps & Emoji Bomb Check
-    if core.is_caps_spam(sample_text):
-        await _penalize(1, "excessive CAPS spam")
-
-    if core.is_emoji_bomb(sample_text):
-        await _penalize(1, "emoji bomb spam")
-
-    # 5. Scam Keywords (up to 2000 chars)
-    if core.match_spam_keyword(kw_text):
-        words = core.extract_words(clean_text)
-        if words:
-            core.LEARNED_SPAM_SETS.append(words)
-            asyncio.create_task(repo.save_learned_pattern(words))
-        await _penalize(3, "suspected spam keyword")
-
-    # 6. Self-Learning Similarity Check
-    if core.is_similar_to_learned_spam(clean_text):
-        await _penalize(2, "matched learned spam pattern")
-
-    if is_channel_sender:
-        return
-
-    # Effective score check (override active ho to local ignore/score obey hoga)
-    eff_score, is_ovr, _ = core.get_effective_trust(chat.id, user.id, now)
-    if eff_score <= core.WATCHLIST_THRESHOLD:
-        if now >= core.WATCHLIST_COOLDOWN.get(key, 0):
-            await core.notify_admins_watchlist(context.bot, chat, user, "Watchlist user sent a message")
-        return
-
-    # Global slow recovery (sirf jab temp override active na ho; 6h mein max +1, spam ke baad 24h pause)
-    if not is_ovr:
-        await core.maybe_recover_global_trust(user.id, now)
+            # 1st offense -> delete + warn only (0 global penalty)
+            core.ABUSE_WARN_UNTIL[key] = now + core.ABUSE_WARN_WINDOW_SECS
+            try:
+                await msg.delete()
+            except TelegramError:
+                pass
+            asyncio.create_task(
+                send_log(context.bot, chat, core.SYSTEM_ACTOR, "abuse_warn", user, f"{reason} (1st warn, 24h)")
+            )
+            try:
+                await chat.send_message(
+                    f"⚠️ {escape(user.first_name or 'User')}, <b>severe abuse</b> allowed nahi hai — "
+                    "message delete kar diya gaya (1st warning). Agle <b>24h</b> mein dobara hua to "
+                    "Global Trust <code>-1</code> katega.",
+                    parse_mode="HTML",
+                )
+            except TelegramError:
+                pass
+        raise Appl
