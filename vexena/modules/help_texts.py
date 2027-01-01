@@ -111,7 +111,7 @@ HELP_PAGES: dict[str, str] = {
     "help_as_menu": (
         "🛡 <b>Anti-Spam Shield</b>\n"
         "Global Trust (<code>-10..+10</code>, alert <code>&lt;= -6</code>), Raid Shield, "
-        "3-layer filters &amp; moderated <code>/reportspam</code> queue."
+        "pattern-based Spam filter, separate Severe Abuse shield &amp; moderated <code>/reportspam</code> queue."
     ),
     "help_as_cmds": (
         "📜 <b>Anti-Spam &amp; Trust Commands</b>\n"
@@ -123,16 +123,20 @@ HELP_PAGES: dict[str, str] = {
         "• <code>/setglobaltrust &lt;-10..10&gt;</code> | <code>/resetglobaltrust</code> (Staff)"
     ),
     "help_as_feat": (
-        "⚙️ <b>Anti-Spam Features</b>\n"
-        "• Flood (5/5s), link/entity check, Hindi/emoji-safe 3x dup, CAPS 75%+, 10+ emoji bomb\n"
-        "• Local + MongoDB keyword regex &amp; learned spam similarity\n"
+        "⚙️ <b>Anti-Spam &amp; Abuse Features</b>\n"
+        "• Flood (5/5s), link/entity check, CAPS 75%+, 10+ emoji bomb\n"
+        "• Smart duplicate: short msg <code>10x</code>, medium <code>5x</code>, long/link <code>3x</code>\n"
+        "• Separate Severe Abuse: mild words ignored; 1st warn + delete, 24h repeat = <code>-1</code> global trust\n"
+        "• AI fallback verdict on suspicious text (<code>Likely Scam</code> / <code>Likely Spam</code> / <code>Severe Abuse</code>)\n"
+        "• Anonymous Admin violation: 1st warn + <code>Confirm Identity</code> button, repeat = delete\n"
         "• Daily group penalty cap <code>-3</code> (IST), 24h recovery pause, <code>+1</code> every 6h\n"
         "• Watchlist buttons: Mute (30m), Ban, Ignore (24h local temp 0)\n"
         "• Owner Log Group review: Approve Word, Approve + Penalty (-3), Deny"
     ),
     "help_as_lim": (
         "ℹ️ <b>Anti-Spam Limits</b>\n"
-        "• Admins, admin bots, linked auto-forwards &amp; Approved users bypass\n"
+        "• Admins, Bot Staff (Owner/Mods), admin bots, linked auto-forwards &amp; Approved users bypass\n"
+        "• Anonymous Admin violation par pehle identity warn, bina verify kiye repeat par delete\n"
         "• No OCR on images/video; no voice/audio scan\n"
         "• No auto permanent ban; active in groups only"
     ),
