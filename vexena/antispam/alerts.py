@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import time
 from html import escape
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
@@ -7,6 +8,7 @@ from vexena.db import repo
 from vexena.modules.logs import send_log
 from vexena.antispam import trust
 
+logger = logging.getLogger(__name__)
 SYSTEM_ACTOR = "AntiSpam System"
 ADMIN_CACHE: dict[int, tuple[float, set[int], list[tuple[int, str]]]] = {}
 ADMIN_CACHE_TTL = 300
@@ -100,16 +102,33 @@ async def notify_admins_matched_spam(bot, chat, user, matched_kw: str, reporter_
 async def delete_channel_spam(bot, chat, msg, reason: str):
     ch = msg.sender_chat
     ch_label = f"{ch.title or ch.id} ({ch.id})" if ch else "External Channel"
+    try:
+        await msg.delete()
+    except TelegramError:
+        pass
     asyncio.create_task(repo.log_action(chat.id, 0, None, "antispam", f"{reason} (Channel: {ch_label})"))
     asyncio.create_task(send_log(bot, chat, SYSTEM_ACTOR, "antispam", None, f"{reason} (Channel: {ch_label})"))
+
+
+async def apply_penalty(bot, chat, user, msg, key, penalty: int, reason: str):
+    # 1. Message DELETE sabse pehle (DB/DNS glitch se rukega nahi)
     try:
         await msg.delete()
     except TelegramError:
         pass
 
+    # 2. Trust penalty safely lagao (DB fail ho to RAM fallback)
+    try:
+        g_score, applied = await trust.apply_capped_global_penalty(chat.id, user.id, penalty)
+    except Exception as e:
+        logger.warning("apply_capped_global_penalty DB failed, using RAM fallback: %s", e)
+        rec = trust.get_global_record(user.id)
+        now = time.time()
+        rec["recovery_paused_until"] = max(rec["recovery_paused_until"], now + trust.PENALTY_RECOVERY_PAUSE_SECS)
+        applied = min(penalty, trust.MAX_DAILY_PENALTY_PER_GROUP)
+        rec["score"] = trust.clamp_trust(rec["score"] - applied)
+        g_score = rec["score"]
 
-async def apply_penalty(bot, chat, user, msg, key, penalty: int, reason: str):
-    g_score, applied = await trust.apply_capped_global_penalty(chat.id, user.id, penalty)
     cap_note = "" if applied >= penalty else " (daily group cap hit)"
 
     asyncio.create_task(
@@ -118,11 +137,6 @@ async def apply_penalty(bot, chat, user, msg, key, penalty: int, reason: str):
     asyncio.create_task(
         send_log(bot, chat, SYSTEM_ACTOR, "antispam", user, f"{reason} (Global Trust: {g_score}, -{applied}{cap_note})")
     )
-
-    try:
-        await msg.delete()
-    except TelegramError:
-        pass
 
     eff_score, is_ovr, _ = trust.get_effective_trust(chat.id, user.id)
     if eff_score <= trust.WATCHLIST_THRESHOLD:
