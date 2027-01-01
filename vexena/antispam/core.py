@@ -76,8 +76,15 @@ from vexena.antispam.alerts import (
 ANTISPAM_ENABLED: dict[int, bool] = {}
 WHITELIST: dict[int, set[str]] = defaultdict(set)
 
-FLOOD_TRACKER: dict[tuple[int, int], deque] = defaultdict(lambda: deque(maxlen=15))
-FLOOD_LIMIT, FLOOD_WINDOW = 5, 5.0
+# Smart flood trackers: stores (timestamp, message_id, dup_text, text_len)
+FLOOD_TRACKER: dict[tuple[int, int], deque] = defaultdict(lambda: deque(maxlen=25))
+SAME_FLOOD_LIMIT, SAME_FLOOD_WINDOW = 5, 10.0     # Same msg 5+ times in 10s
+LONG_FLOOD_LIMIT, LONG_FLOOD_WINDOW = 5, 5.0      # 5+ long msgs (>=40 chars) in 5s
+LONG_MSG_MIN_CHARS = 40
+BURST_FLOOD_LIMIT, BURST_FLOOD_WINDOW = 7, 4.0    # Any 7+ msgs in 4s (userbot burst)
+FLOOD_STRIKE_UNTIL: dict[tuple[int, int], float] = {}
+FLOOD_STRIKE_SECS = 10.0
+
 DUP_TRACKER: dict[tuple[int, int], dict] = {}
 DUP_LIMIT, MAX_TRACKER_SIZE = 3, 2000
 
