@@ -92,43 +92,51 @@ async def reportspam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if pair in core.MATCHED_REPORT_SEEN:
             await msg.reply_text("ℹ️ Yeh spam message pehle hi handle ho raha hai.")
             return
-        core.MATCHED_REPORT_SEEN[pair] = now
-        while len(core.MATCHED_REPORT_SEEN) > 2000:
-            core.MATCHED_REPORT_SEEN.popitem(last=False)
-        if reporter_id:
-            core.REPORT_USER_COOLDOWN[reporter_id] = now
 
         try:
             await target_msg.delete()
         except TelegramError:
             pass
 
-        await repo.log_action(
-            chat.id,
-            reporter_id,
-            target_user.id if target_user else None,
-            "reportspam_match",
-            f"Matched: {matched_kw[:60]}",
-        )
-        await send_log(
-            context.bot,
-            chat,
-            reporter if not reporter_is_anon else None,
-            "reportspam_match",
-            target_user,
-            f"Deleted matched keyword: {matched_kw[:60]}",
-        )
-        if is_channel_sender:
-            ch_title = target_msg.sender_chat.title or str(target_msg.sender_chat.id)
-            await msg.reply_text(
-                f"🚨 <b>Known Spam Deleted!</b>\n"
-                f"• <b>Channel:</b> {escape(ch_title)}\n"
-                f"• <b>Keyword:</b> <code>{escape(matched_kw[:60])}</code>",
-                parse_mode="HTML",
+        try:
+            await repo.log_action(
+                chat.id,
+                reporter_id,
+                target_user.id if target_user else None,
+                "reportspam_match",
+                f"Matched: {matched_kw[:60]}",
             )
-        else:
-            await core.notify_admins_matched_spam(
-                context.bot, chat, target_user, matched_kw, reporter_name
+            await send_log(
+                context.bot,
+                chat,
+                reporter if not reporter_is_anon else None,
+                "reportspam_match",
+                target_user,
+                f"Deleted matched keyword: {matched_kw[:60]}",
+            )
+            if is_channel_sender:
+                ch_title = target_msg.sender_chat.title or str(target_msg.sender_chat.id)
+                await msg.reply_text(
+                    f"🚨 <b>Known Spam Deleted!</b>\n"
+                    f"• <b>Channel:</b> {escape(ch_title)}\n"
+                    f"• <b>Keyword:</b> <code>{escape(matched_kw[:60])}</code>",
+                    parse_mode="HTML",
+                )
+            else:
+                await core.notify_admins_matched_spam(
+                    context.bot, chat, target_user, matched_kw, reporter_name
+                )
+            # Mark as seen & apply cooldown ONLY after success
+            core.MATCHED_REPORT_SEEN[pair] = now
+            while len(core.MATCHED_REPORT_SEEN) > 2000:
+                core.MATCHED_REPORT_SEEN.popitem(last=False)
+            if reporter_id:
+                core.REPORT_USER_COOLDOWN[reporter_id] = now
+        except Exception as e:
+            await msg.reply_text(
+                f"⚠️ Log/alert send karne mein error aaya ({escape(str(e)[:120])}). "
+                "Aap is message ko dubara <code>/reportspam</code> kar sakte hain.",
+                parse_mode="HTML",
             )
         return
 
@@ -144,9 +152,6 @@ async def reportspam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if await repo.is_message_reported(chat.id, target_msg.message_id):
         await msg.reply_text("ℹ️ Yeh message pehle hi review ke liye bheja ja chuka hai.")
         return
-
-    if reporter_id:
-        core.REPORT_USER_COOLDOWN[reporter_id] = now
 
     report_id = uuid.uuid4().hex[:12]
     target_id = target_msg.sender_chat.id if is_channel_sender else target_user.id
@@ -239,6 +244,9 @@ async def reportspam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup(buttons),
         )
+        # Apply cooldown ONLY after log group send succeeds
+        if reporter_id:
+            core.REPORT_USER_COOLDOWN[reporter_id] = now
         try:
             await status_msg.edit_text(
                 "✅ <b>Report sent for review!</b>\n"
@@ -249,9 +257,12 @@ async def reportspam_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except TelegramError:
             pass
     except TelegramError as e:
+        # Rollback DB entry so user can report this message again
+        await repo.delete_spam_report(report_id)
         try:
             await status_msg.edit_text(
-                f"⚠️ Report DB mein save ho gaya par Owner Log Group mein send nahi hua: {escape(e.message)}",
+                f"⚠️ Owner Log Group mein send nahi hua: {escape(e.message)}\n"
+                "<i>Report lock nahi hua — aap dubara <code>/reportspam</code> kar sakte hain.</i>",
                 parse_mode="HTML",
             )
         except TelegramError:
