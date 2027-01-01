@@ -38,7 +38,7 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 POSTGRES_URL = os.getenv("POSTGRES_URL", "").strip()
 MONGO_URI = os.getenv("MONGO_URI", "").strip()
 
-BOT_OWNER_ID = _get_int("BOT_OWNER_ID", 0)
+BOT_OWNER_ID = _get_int("BOT_OWNER_ID",-1005707044086)
 BOT_MOD_IDS = _get_int_list("BOT_MOD_IDS")
 OWNER_LOG_GROUP_ID = _get_int("OWNER_LOG_GROUP_ID", 0)
 
