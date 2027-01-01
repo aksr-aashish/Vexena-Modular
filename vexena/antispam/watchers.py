@@ -354,25 +354,41 @@ async def spam_review_callback(update: Update, context: ContextTypes.DEFAULT_TYP
 
 async def spam_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg, user, chat = update.effective_message, update.effective_user, update.effective_chat
+    print(
+        f"[SPAM_DEBUG] hit | chat={getattr(chat, 'id', None)} "
+        f"type={getattr(chat, 'type', None)} "
+        f"user={getattr(user, 'id', None)} "
+        f"enabled={core.is_enabled(chat.id) if chat else None} "
+        f"text={(getattr(msg, 'text', None) or getattr(msg, 'caption', None) or '')[:40]!r}"
+    )
     if not msg or not chat or chat.type == "private" or not core.is_enabled(chat.id):
+        print("[SPAM_DEBUG] skip: private or antispam disabled")
         return
     if not user and not msg.sender_chat:
+        print("[SPAM_DEBUG] skip: no user and no sender_chat")
         return
 
     # Linked channel auto-forwards aur Telegram system bypass
     if getattr(msg, "is_automatic_forward", False):
+        print("[SPAM_DEBUG] skip: automatic_forward")
         return
     if user and (user.id == context.bot.id or user.id == TELEGRAM_SERVICE_ID):
+        print("[SPAM_DEBUG] skip: bot or telegram service")
         return
 
     is_anon = is_anon_admin_message(update)
     is_channel_sender = bool(msg.sender_chat and msg.sender_chat.id != chat.id)
 
     if not is_anon and not is_channel_sender and user:
-        if is_bot_staff(user.id) or is_approved(chat.id, user.id):
+        if is_bot_staff(user.id):
+            print(f"[SPAM_DEBUG] skip: bot_staff ({user.id})")
+            return
+        if is_approved(chat.id, user.id):
+            print(f"[SPAM_DEBUG] skip: approved ({user.id})")
             return
         admin_ids, _ = await core.get_cached_admins(chat)
         if user.id in admin_ids:
+            print(f"[SPAM_DEBUG] skip: group_admin ({user.id})")
             return
 
     now = time.time()
@@ -420,6 +436,7 @@ async def spam_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
         raise ApplicationHandlerStop
 
     async def _penalize_spam(penalty: int, reason: str):
+        print(f"[SPAM_DEBUG] ACTION spam | penalty={penalty} reason={reason}")
         if is_anon:
             await _handle_anon_violation(reason)
         if is_channel_sender:
@@ -429,6 +446,7 @@ async def spam_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
         raise ApplicationHandlerStop
 
     async def _handle_abuse(reason: str):
+        print(f"[SPAM_DEBUG] ACTION abuse | reason={reason}")
         if is_anon:
             await _handle_anon_violation(reason)
         if is_channel_sender:
@@ -458,4 +476,82 @@ async def spam_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
             except TelegramError:
                 pass
-        raise Appl
+        raise ApplicationHandlerStop
+
+    # 1. Flood Check
+    history = core.FLOOD_TRACKER[key]
+    history.append(now)
+    if len(history) >= core.FLOOD_LIMIT and (now - history[0]) <= core.FLOOD_WINDOW:
+        history.clear()
+        await _penalize_spam(3, "flooding")
+
+    text = (msg.text or msg.caption or "").strip()
+    if not text:
+        return
+
+    sample_text = text[:500]
+    kw_text = text[:2000]
+    clean_text = core.normalize_text(sample_text)
+    dup_text = core.normalize_dup_text(sample_text)
+    wl = core.WHITELIST.get(chat.id)
+
+    # 2. Severe Abuse Check (separate from spam)
+    if core.match_severe_abuse(sample_text):
+        await _handle_abuse("severe abuse")
+
+    # 3. Link Check
+    has_link = core.has_unwhitelisted_link(msg, clean_text, wl)
+    if has_link:
+        await _penalize_spam(2, "unauthorized/hidden link")
+
+    # 4. Smart Duplicate Check (hi/ok -> 10x, medium -> 5x, long para/link -> 3x)
+    if dup_text:
+        limit = core.get_dup_limit(dup_text, has_link=has_link)
+        dup = core.DUP_TRACKER.get(key)
+        if dup and dup["text"] == dup_text:
+            dup["count"] += 1
+            if dup["count"] >= limit:
+                await _penalize_spam(2, f"duplicate spam ({limit}x)")
+        else:
+            core.DUP_TRACKER[key] = {"text": dup_text, "count": 1}
+
+    # 5. Caps & Emoji Bomb Check
+    if core.is_caps_spam(sample_text):
+        await _penalize_spam(1, "excessive CAPS spam")
+
+    if core.is_emoji_bomb(sample_text):
+        await _penalize_spam(1, "emoji bomb spam")
+
+    # 6. Scam Keywords & Learned Pattern Check
+    if core.match_spam_keyword(kw_text):
+        words = core.extract_words(clean_text)
+        if words:
+            core.LEARNED_SPAM_SETS.append(words)
+            asyncio.create_task(repo.save_learned_pattern(words))
+        await _penalize_spam(3, "suspected spam keyword")
+
+    if core.is_similar_to_learned_spam(clean_text):
+        await _penalize_spam(2, "matched learned spam pattern")
+
+    # 7. AI Fallback Verdict (sirf suspicious messages par)
+    if core.is_suspicious_for_ai(sample_text):
+        ai_res = await ai_review.review_spam_with_gemini(sample_text)
+        verdict = ai_res.get("verdict")
+        if verdict == "Severe Abuse":
+            await _handle_abuse("AI detected severe abuse")
+        elif verdict in ("Likely Scam", "Likely Spam"):
+            await _penalize_spam(2, f"AI detected {verdict.lower()}")
+
+    if is_anon or is_channel_sender:
+        return
+
+    # Effective score check (override active ho to local ignore/score obey hoga)
+    eff_score, is_ovr, _ = core.get_effective_trust(chat.id, user.id, now)
+    if eff_score <= core.WATCHLIST_THRESHOLD:
+        if now >= core.WATCHLIST_COOLDOWN.get(key, 0):
+            await core.notify_admins_watchlist(context.bot, chat, user, "Watchlist user sent a message")
+        return
+
+    # Global slow recovery (sirf jab temp override active na ho; 6h mein max +1, spam ke baad 24h pause)
+    if not is_ovr:
+        await core.maybe_recover_global_trust(user.id, now)
