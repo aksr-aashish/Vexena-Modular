@@ -354,41 +354,25 @@ async def spam_review_callback(update: Update, context: ContextTypes.DEFAULT_TYP
 
 async def spam_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg, user, chat = update.effective_message, update.effective_user, update.effective_chat
-    print(
-        f"[SPAM_DEBUG] hit | chat={getattr(chat, 'id', None)} "
-        f"type={getattr(chat, 'type', None)} "
-        f"user={getattr(user, 'id', None)} "
-        f"enabled={core.is_enabled(chat.id) if chat else None} "
-        f"text={(getattr(msg, 'text', None) or getattr(msg, 'caption', None) or '')[:40]!r}"
-    )
     if not msg or not chat or chat.type == "private" or not core.is_enabled(chat.id):
-        print("[SPAM_DEBUG] skip: private or antispam disabled")
         return
     if not user and not msg.sender_chat:
-        print("[SPAM_DEBUG] skip: no user and no sender_chat")
         return
 
     # Linked channel auto-forwards aur Telegram system bypass
     if getattr(msg, "is_automatic_forward", False):
-        print("[SPAM_DEBUG] skip: automatic_forward")
         return
     if user and (user.id == context.bot.id or user.id == TELEGRAM_SERVICE_ID):
-        print("[SPAM_DEBUG] skip: bot or telegram service")
         return
 
     is_anon = is_anon_admin_message(update)
     is_channel_sender = bool(msg.sender_chat and msg.sender_chat.id != chat.id)
 
     if not is_anon and not is_channel_sender and user:
-        if is_bot_staff(user.id):
-            print(f"[SPAM_DEBUG] skip: bot_staff ({user.id})")
-            return
-        if is_approved(chat.id, user.id):
-            print(f"[SPAM_DEBUG] skip: approved ({user.id})")
+        if is_bot_staff(user.id) or is_approved(chat.id, user.id):
             return
         admin_ids, _ = await core.get_cached_admins(chat)
         if user.id in admin_ids:
-            print(f"[SPAM_DEBUG] skip: group_admin ({user.id})")
             return
 
     now = time.time()
@@ -436,7 +420,6 @@ async def spam_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
         raise ApplicationHandlerStop
 
     async def _penalize_spam(penalty: int, reason: str):
-        print(f"[SPAM_DEBUG] ACTION spam | penalty={penalty} reason={reason}")
         if is_anon:
             await _handle_anon_violation(reason)
         if is_channel_sender:
@@ -446,7 +429,6 @@ async def spam_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
         raise ApplicationHandlerStop
 
     async def _handle_abuse(reason: str):
-        print(f"[SPAM_DEBUG] ACTION abuse | reason={reason}")
         if is_anon:
             await _handle_anon_violation(reason)
         if is_channel_sender:
@@ -478,11 +460,20 @@ async def spam_watcher(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 pass
         raise ApplicationHandlerStop
 
-    # 1. Flood Check
+    # 1. Flood Check (saves (timestamp, message_id); deletes all except the 1st message)
     history = core.FLOOD_TRACKER[key]
-    history.append(now)
-    if len(history) >= core.FLOOD_LIMIT and (now - history[0]) <= core.FLOOD_WINDOW:
+    history.append((now, msg.message_id))
+    recent = [item for item in history if (now - item[0]) <= core.FLOOD_WINDOW]
+    if len(recent) >= core.FLOOD_LIMIT:
+        to_delete_ids = [mid for _, mid in recent[1:]]
         history.clear()
+        for mid in to_delete_ids:
+            if mid == msg.message_id:
+                continue  # current msg _penalize_spam() khud delete karega
+            try:
+                await context.bot.delete_message(chat_id=chat.id, message_id=mid)
+            except TelegramError:
+                pass
         await _penalize_spam(3, "flooding")
 
     text = (msg.text or msg.caption or "").strip()
