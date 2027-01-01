@@ -24,6 +24,37 @@ _PLAIN_WORD_RE = re.compile(r"^[a-z0-9 ]+$")
 _WORD_4_RE = re.compile(r"[a-zA-Z0-9]{4,}")
 _ASCII_WORD_4_RE = re.compile(r"[a-z0-9]{4,}")
 
+SHORT_DUP_LEN = 10
+SHORT_DUP_LIMIT = 10
+MEDIUM_DUP_LIMIT = 5
+LONG_DUP_LIMIT = 3
+
+# Mild words jaise 'suar', 'gadha', 'pagal' jaan-bujh kar exclude kiye gaye hain.
+_SEVERE_ABUSE_PATTERNS = [
+    r"m[\W_]*[a@4]+[\W_]*d+[\W_]*[a@4]+[\W_]*r+[\W_]*c+[\W_]*h+[\W_]*[o0]+[\W_]*d+",
+    r"b+[\W_]*h+[\W_]*[e3]*[\W_]*n+[\W_]*c+[\W_]*h+[\W_]*[o0]+[\W_]*d+",
+    r"b+[\W_]*h+[\W_]*[a@4]+[\W_]*n+[\W_]*k+[\W_]*[a@4\s]*l+[\W_]*[o0]+[\W_]*d+[e3a@]*",
+    r"b+[\W_]*h+[\W_]*[o0]+[\W_]*s+[\W_]*d+[\W_]*[i1!]*[\W_]*k+[\W_]*[e3]*",
+    r"l+[\W_]*[o0]+[\W_]*d+[\W_]*[e3]+",
+    r"l+[\W_]*a+[\W_]*w+[\W_]*d+[\W_]*[e3]+",
+    r"g+[\W_]*[a@4]+[\W_]*n+[\W_]*d+[\W_]*u+",
+    r"c+[\W_]*h+[\W_]*u+[\W_]*t+[\W_]*[i1!]+[\W_]*y+[\W_]*[a@4]+",
+    r"r+[\W_]*[a@4]+[\W_]*n+[\W_]*d+[\W_]*[i1!]+",
+    r"m+[\W_]*f+[\W_]*e*r*",
+    r"m+o+t+h+e+r+f+u+c+k+e*r*",
+]
+SEVERE_ABUSE_RE = re.compile(
+    r"(?<!\w)(" + "|".join(_SEVERE_ABUSE_PATTERNS) + r")(?!\w)",
+    re.IGNORECASE,
+)
+
+_SUSPICIOUS_HINT_RE = re.compile(
+    r"(dm\s+me|inbox\s+me|whatsapp|telegram\s+task|profit|income|investment|"
+    r"crypto|airdrop|usdt|betting|casino|loan|otp|giveaway|join\s+fast|"
+    r"limited\s+slots|earn\s+daily|ghar\s+baithe)",
+    re.IGNORECASE,
+)
+
 SPAM_FILE = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "spam_words.txt"
 )
@@ -83,6 +114,37 @@ def normalize_text(text: str) -> str:
 def normalize_dup_text(text: str) -> str:
     """Unicode-safe duplicate key (Hindi/emoji messages ko empty string nahi banata)."""
     return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text).lower()).strip()
+
+
+def match_severe_abuse(text: str) -> str | None:
+    """Hardcore/family-targeted gaaliyan pakadta hai; mild words ignore karta hai."""
+    if not text:
+        return None
+    m = SEVERE_ABUSE_RE.search(text)
+    if m:
+        return m.group(0)
+    norm = normalize_text(text)
+    if norm != text.lower():
+        m2 = SEVERE_ABUSE_RE.search(norm)
+        if m2:
+            return m2.group(0)
+    return None
+
+
+def get_dup_limit(dup_text: str, has_link: bool = False) -> int:
+    """Smart duplicate threshold: chhote msg (hi/ok) -> 10x, lambe/link msg -> 3x."""
+    if has_link or len(dup_text) >= 40:
+        return LONG_DUP_LIMIT
+    if len(dup_text) < SHORT_DUP_LEN:
+        return SHORT_DUP_LIMIT
+    return MEDIUM_DUP_LIMIT
+
+
+def is_suspicious_for_ai(text: str) -> bool:
+    """Sirf suspicious promo/scam messages ko hi AI review ke liye bhejta hai."""
+    if not text or len(text) < 20:
+        return False
+    return bool(_SUSPICIOUS_HINT_RE.search(text))
 
 
 def _match_in_haystack(haystack: str) -> str | None:
